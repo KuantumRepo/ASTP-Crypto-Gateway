@@ -16,7 +16,7 @@ account's `accounts.id`.
 **0.1 Confirm the install registered.**
 ```
 SELECT package_name, version FROM addons WHERE package_name='crypto_gateway';
--- expect: crypto_gateway | 1.0.0
+-- expect: crypto_gateway | 1.0.1
 SELECT COUNT(*) FROM information_schema.tables
   WHERE table_name IN ('crypto_credit_ledger','crypto_payment','crypto_webhook_event');
 -- expect: 3

@@ -4,7 +4,7 @@
 	<name>Crypto Payment Gateway</name>
 	<description>Self-service cryptocurrency top-up for customers. Processor-agnostic: adding or switching processors means writing one adapter class, not touching the credit path.</description>
 	<icon>static/images/crypto_gateway_icon.png</icon>
-	<version>1.0.0</version>
+	<version>1.0.1</version>
 	<license>AGPL-3</license>
 	<author></author>
 	<status>production</status>
