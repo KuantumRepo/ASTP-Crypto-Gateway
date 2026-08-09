@@ -1,0 +1,7 @@
+# Build output -- release assets are attached to GitHub releases, not committed.
+/dist/
+
+# Dev/runtime noise that must never enter the package or the repo.
+*.log
+.DS_Store
+Thumbs.db

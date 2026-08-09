@@ -1,0 +1,5 @@
+# The add-on runs on Linux. Force LF on every text file regardless of the
+# platform it is cloned on -- CRLF in a shell script or PHP file breaks on the
+# server. (ASTPP disables autocrlf for the same reason.)
+* text=auto eol=lf
+*.png binary

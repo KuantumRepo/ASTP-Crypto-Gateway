@@ -1,0 +1,58 @@
+# Crypto Gateway -- clean-room install environment.
+#
+# This exists to exercise the one path the dev suite cannot: an operator
+# installing the packaged add-on from nothing. The dev compose mounts the
+# module straight into place and pre-loads the add-on SQL, so it has never
+# proven that the REAL installer (application/modules/addons) copies the files
+# and runs the SQL correctly from a clean app and a base-schema-only database.
+#
+# Differences from the dev compose, all deliberate:
+#   - the database gets ONLY the ASTPP base schema (01, 02). No add-on SQL, no
+#     fixture. The installer creates the add-on tables; the fixture is loaded
+#     afterwards as test scaffolding.
+#   - the app is NOT bind-mounted from the repo, and the module is NOT mounted
+#     into place. The repo is mounted read-only at /repo; the driver copies a
+#     fresh app into the container's own filesystem, so the installer's
+#     /bin/cp writes into the container, never back into the repo.
+
+services:
+  db:
+    image: mysql:8.0
+    command: >
+      --sql-mode=
+      --default-authentication-plugin=mysql_native_password
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_0900_ai_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: astpp
+      MYSQL_USER: astpp
+      MYSQL_PASSWORD: astpp
+    volumes:
+      # Base schema ONLY -- the add-on's tables come from the installer.
+      - ${ASTPP_REPO_ROOT}/database/astpp-6.0.sql:/docker-entrypoint-initdb.d/01-astpp-6.0.sql:ro
+      - ${ASTPP_REPO_ROOT}/database/astpp-6.0.1.sql:/docker-entrypoint-initdb.d/02-astpp-6.0.1.sql:ro
+      # The fixture is applied by the driver after install, not at initdb, so
+      # the clean database really is base-only when the installer runs.
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uastpp", "-pastpp"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
+
+  php:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      # Read-only source. The driver copies the app OUT of here into a writable
+      # location the installer can modify.
+      - ${ASTPP_REPO_ROOT}:/repo:ro
+    working_dir: /var/www/html/astpp
+    environment:
+      CRYPTO_GATEWAY_HARNESS: "1"
+    command: ["sleep", "infinity"]

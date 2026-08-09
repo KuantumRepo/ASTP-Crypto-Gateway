@@ -1,0 +1,300 @@
+<?php
+
+if (!defined('BASEPATH')) {
+    exit('No direct script access allowed');
+}
+
+/**
+ * Crypto Gateway -- admin settings and health.
+ *
+ * ASTPP has no global auth hook; every controller guards itself inline
+ * (see application/modules/systems/controllers/systems.php:41-42). This one
+ * does the same.
+ *
+ * The health panel exists because the webhook's constant-response guarantee
+ * depends on a php.ini setting that lives outside this add-on's control. A
+ * guarantee that can be switched off by an unrelated deployment decision, with
+ * no symptom an operator would ever see, is not a guarantee. So the condition
+ * is checked at runtime and reported where someone will read it.
+ *
+ * @package crypto_gateway
+ * @license AGPL-3.0-or-later
+ */
+class Cryptosettings extends MX_Controller
+{
+    public function __construct()
+    {
+        parent::__construct();
+
+        $this->load->library('session');
+        $this->load->database();
+
+        require_once APPPATH . 'modules/crypto_gateway/libraries/Crypto_processor_factory.php';
+
+        if ($this->session->userdata('user_login') == FALSE) {
+            redirect(base_url() . '/astpp/login');
+        }
+    }
+
+    /** Settings this add-on owns, all stored in ASTPP's `system` table. */
+    private function _keys()
+    {
+        return Crypto_processor_factory::setting_keys();
+    }
+
+    public function index()
+    {
+        $settings = $this->_settings();
+
+        $data = array(
+            'health'     => $this->_health(),
+            'settings'   => $settings,
+            'processors' => Crypto_processor_factory::available(),
+            'accepted'   => Crypto_processor_factory::accepted_bases($settings),
+            'saved'      => (bool) $this->input->get('saved'),
+        );
+
+        // The settings left panel (left_panel_setting_master) iterates $menu;
+        // built by the same model the core configuration screen uses, so our
+        // page shows the same tab strip as systems/configuration/*.
+        $this->load->model('systems/system_model');
+        $data['menu'] = $this->system_model->get_system_sidemenue();
+
+        $this->load->view('view_crypto_settings', $data);
+    }
+
+    public function save()
+    {
+        $processor = (string) $this->input->post('crypto_processor');
+
+        // Only names on the factory's allowlist. Anything else disables the
+        // gateway rather than being stored, so a typo cannot leave the setting
+        // holding a value no adapter answers to.
+        if ($processor !== '' && !Crypto_processor_factory::is_known($processor)) {
+            $processor = '';
+        }
+
+        $this->db->query('UPDATE `system` SET value = ? WHERE name = ?',
+            array($processor, 'crypto_processor'));
+
+        // Empty means "leave it alone", so opening this page and saving cannot
+        // silently blank a credential. Rotating means typing the new one.
+        foreach (array('crypto_webhook_secret', 'crypto_paymento_api_key', 'crypto_nowpayments_api_key') as $k) {
+            $v = (string) $this->input->post($k);
+            if ($v !== '') {
+                $this->db->query('UPDATE `system` SET value = ? WHERE name = ?', array($v, $k));
+            }
+        }
+
+        // Stored as exactly '1' or '0'. The factory accepts only '1', so an
+        // unchecked box or any stray value fails safe.
+        $attest = $this->input->post('crypto_accept_attestation') === '1' ? '1' : '0';
+        $this->db->query('UPDATE `system` SET value = ? WHERE name = ?',
+            array($attest, 'crypto_accept_attestation'));
+
+        redirect(base_url() . 'crypto_gateway/cryptosettings/index?saved=1');
+    }
+
+    // ------------------------------------------------------------------
+
+    private function _settings()
+    {
+        $keys = $this->_keys();
+        $out  = array();
+        foreach ($keys as $k) {
+            $out[$k] = '';
+        }
+
+        $q = $this->db->query(
+            'SELECT name, value FROM `system` WHERE name IN ('
+            . implode(',', array_fill(0, count($keys), '?')) . ')', $keys);
+
+        if (is_object($q)) {
+            foreach ($q->result_array() as $r) {
+                $out[$r['name']] = $r['value'];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Runtime health of the things that cannot be guaranteed by code alone.
+     *
+     * @return array of ['level' => ok|warn|critical, 'title', 'detail', 'fix']
+     */
+    private function _health()
+    {
+        $out = array();
+
+        // ---- The constant-response guarantee -----------------------------
+        //
+        // Two independent facts decide this, and they fail differently:
+        //
+        //   output_buffering   the php.ini setting, the real fix
+        //   early buffer       this add-on's mitigation, which is only loaded
+        //                      if ASTPP's getcwd()-based addon scan found it
+        //
+        // Reporting only the first would call a deployment healthy while its
+        // mitigation had silently stopped loading.
+        $ob        = (int) ini_get('output_buffering');
+        $mitigated = defined('CRYPTO_GATEWAY_EARLY_BUFFER');
+
+        if ($ob > 0) {
+            $out[] = array(
+                'level'  => 'ok',
+                'title'  => 'Webhook response is constant',
+                'detail' => 'output_buffering is ' . $ob . '. The webhook controller'
+                    . ' sets its own headers, so a correct signature guess is'
+                    . ' indistinguishable from a wrong one.',
+                'fix'    => '',
+            );
+        } elseif ($mitigated) {
+            $out[] = array(
+                'level'  => 'warn',
+                'title'  => 'Webhook response is constant, but only by mitigation',
+                'detail' => 'output_buffering is 0. ASTPP emits stray bytes during'
+                    . ' bootstrap -- application/hooks/router.php ends with a newline'
+                    . ' after its closing tag -- which would commit PHP default headers'
+                    . ' before the webhook controller runs. This add-on starts an output'
+                    . ' buffer early enough to absorb them, and that mitigation is'
+                    . ' currently loaded, so the endpoint is behaving correctly.'
+                    . ' It is a mitigation, not a fix: anything that emits output before'
+                    . ' CodeIgniter bootstraps -- an auto_prepend_file, a byte-order mark'
+                    . ' added to a core file by an editor, a startup warning with'
+                    . ' display_errors on -- would defeat it silently.',
+                'fix'    => 'Set output_buffering = 4096 in php.ini and restart PHP.'
+                    . ' That is the value php.ini-production ships with.',
+            );
+        } else {
+            $out[] = array(
+                'level'  => 'critical',
+                'title'  => 'Webhook responses are NOT indistinguishable',
+                'detail' => 'output_buffering is 0 and this add-on\'s early output buffer'
+                    . ' is not loaded. ASTPP\'s stray bootstrap output is being flushed'
+                    . ' before the webhook controller can set its headers, so the endpoint'
+                    . ' is answering with PHP\'s defaults and a whitespace body. An attacker'
+                    . ' probing the endpoint may be able to tell a correct signature from'
+                    . ' an incorrect one. Check the web server error log for'
+                    . ' "headers already sent when answering webhook".',
+                'fix'    => 'Set output_buffering = 4096 in php.ini and restart PHP.'
+                    . ' Also confirm application/config/addons/crypto_gateway/constants.php'
+                    . ' exists and is readable -- ASTPP locates it relative to the'
+                    . ' process working directory, so an unusual startup directory'
+                    . ' prevents it from loading.',
+            );
+        }
+
+        // ---- Configuration ------------------------------------------------
+        $settings = $this->_settings();
+
+        if ($settings['crypto_processor'] === '') {
+            $out[] = array(
+                'level'  => 'warn',
+                'title'  => 'No payment processor selected',
+                'detail' => 'The gateway is inert. Inbound webhooks are accepted and'
+                    . ' discarded without crediting anything.',
+                'fix'    => 'Choose a processor below.',
+            );
+        }
+
+        // ---- What "confirmed" rests on -----------------------------------
+        //
+        // Given the same prominence as the buffering check, and for the same
+        // reason: it is a security property that an unrelated configuration
+        // choice can weaken, where the weakened state looks exactly like the
+        // strong one from the outside.
+        $attesting = Crypto_processor_factory::accepted_bases($settings);
+        $accepts_word = in_array(
+            Crypto_payment_state::BASIS_PROCESSOR_ATTESTATION, $attesting, true);
+
+        $active      = $settings['crypto_processor'];
+        $active_basis = Crypto_processor_factory::basis_for($active);
+        $is_attested = ($active_basis === Crypto_payment_state::BASIS_PROCESSOR_ATTESTATION);
+
+        if (!$accepts_word) {
+            $out[] = array(
+                'level'  => 'ok',
+                'title'  => 'Credits require verified on-chain confirmations',
+                'detail' => 'A payment is credited only when the processor supplies'
+                    . ' per-transaction confirmation counts that we check ourselves'
+                    . ' against its own stated requirement. A processor\'s unverified'
+                    . ' word is not accepted.'
+                    . ($is_attested
+                        ? ' The selected processor (' . $active . ') publishes no confirmation'
+                          . ' data, so it cannot satisfy this and will never credit anything'
+                          . ' while this setting is off.'
+                        : ''),
+                'fix'    => '',
+            );
+        } else {
+            $out[] = array(
+                'level'  => 'warn',
+                'title'  => 'Credits may rest on the processor\'s unverified word',
+                'detail' => 'Crediting on processor attestation is switched ON. Processors'
+                    . ' that publish no confirmation data can credit a balance on their own'
+                    . ' assertion that a payment settled, which we cannot check.'
+                    . ($is_attested
+                        ? ' The selected processor (' . $active . ') is one of them, so'
+                          . ' its credits rest on this.'
+                        : ' The selected processor (' . $active . ') supplies verifiable'
+                          . ' confirmations, so its credits do not currently rely on this.')
+                    . ' Every credit records which basis it used, so attested and'
+                    . ' chain-verified credits remain distinguishable afterwards.',
+                'fix'    => 'Turn off "Credit on processor attestation" below unless this'
+                    . ' deployment deliberately accepts that trade-off.',
+            );
+        }
+
+        // ---- Webhook delivery counts, last 24h -----------------------------
+        //
+        // A visible number, so a spike of failures is noticeable without
+        // reading the web-server error log. Exceptions and a surge of
+        // unverified deliveries are the two shapes worth seeing.
+        $win = $this->db->query(
+            "SELECT COUNT(*) AS total,"
+            . " SUM(outcome = 'exception') AS exceptions,"
+            . " SUM(outcome = 'unverified') AS unverified,"
+            . " SUM(outcome = 'second_settlement') AS second_settlements"
+            . " FROM crypto_webhook_event WHERE received_at > NOW() - INTERVAL 24 HOUR");
+
+        if (is_object($win) && $win->num_rows()) {
+            $r    = $win->row();
+            $exc  = (int) $r->exceptions;
+            $unv  = (int) $r->unverified;
+            $ss   = (int) $r->second_settlements;
+            $tot  = (int) $r->total;
+
+            // Exceptions or second settlements are always worth surfacing;
+            // a large share of unverified deliveries suggests a wrong secret
+            // or someone probing.
+            $level = ($exc > 0 || $ss > 0) ? 'warn' : 'ok';
+            if ($tot > 0 && $unv > ($tot / 2) && $unv >= 5) {
+                $level = 'warn';
+            }
+
+            $out[] = array(
+                'level'  => $level,
+                'title'  => 'Webhook deliveries in the last 24h: ' . $tot,
+                'detail' => $exc . ' exception(s), ' . $unv . ' unverified, '
+                    . $ss . ' second settlement(s). Exceptions and second'
+                    . ' settlements need attention; a large share of unverified'
+                    . ' deliveries suggests a wrong signing secret or probing.'
+                    . ' Full detail is in crypto_webhook_event and the error log.',
+                'fix'    => ($exc > 0 || $ss > 0)
+                    ? 'Review Billing > Crypto Payments and the error log.' : '',
+            );
+        }
+
+        if ($settings['crypto_webhook_secret'] === '') {
+            $out[] = array(
+                'level'  => 'critical',
+                'title'  => 'No webhook signing secret configured',
+                'detail' => 'Callbacks cannot be authenticated, so none will ever be'
+                    . ' acted on. No payment can be credited automatically.',
+                'fix'    => 'Paste the signing secret issued by the processor below.',
+            );
+        }
+
+        return $out;
+    }
+}

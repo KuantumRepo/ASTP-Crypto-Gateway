@@ -1,0 +1,70 @@
+# Crypto Gateway -- disposable dev environment for the slice test matrix.
+#
+# Paths on the host come from ASTPP_REPO_ROOT, which run_docker.sh derives from
+# its own location. Nothing here is written back into the repository: the
+# add-on's module directory is bind-mounted straight into the place CodeIgniter
+# expects to find it, so the core tree on disk stays untouched and editing the
+# add-on source is live in the container.
+#
+# MySQL 8, not the 5.7 originally asked for. database/astpp-6.0.sql and
+# astpp-6.0.1.sql both use the utf8mb4_0900_ai_ci collation, which does not
+# exist before MySQL 8 -- 6.0.1 uses it on a real column definition, so the
+# shipped schema simply will not import on 5.7.
+
+services:
+  db:
+    image: mysql:8.0
+    command: >
+      --sql-mode=
+      --default-authentication-plugin=mysql_native_password
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_0900_ai_ci
+    # sql_mode is emptied deliberately. The shipped schema uses
+    # '0000-00-00 00:00:00' column defaults, which STRICT_TRANS_TABLES plus
+    # NO_ZERO_DATE rejects, and the view_invoices view groups by a column while
+    # selecting others, which ONLY_FULL_GROUP_BY rejects. A stock MySQL 8
+    # cannot import or run ASTPP V6 without this.
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: astpp
+      MYSQL_USER: astpp
+      MYSQL_PASSWORD: astpp
+    volumes:
+      - ${ASTPP_REPO_ROOT}/database/astpp-6.0.sql:/docker-entrypoint-initdb.d/01-astpp-6.0.sql:ro
+      - ${ASTPP_REPO_ROOT}/database/astpp-6.0.1.sql:/docker-entrypoint-initdb.d/02-astpp-6.0.1.sql:ro
+      - ../../database/crypto_gateway_1.0.0.sql:/docker-entrypoint-initdb.d/03-crypto-gateway.sql:ro
+      - ./initdb/04-fixture.sql:/docker-entrypoint-initdb.d/04-fixture.sql:ro
+      - ./initdb/05-ready.sql:/docker-entrypoint-initdb.d/05-ready.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uastpp", "-pastpp"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
+
+  php:
+    # Published so a tunnel on the host can reach the webhook during the
+    # NOWPayments sandbox round trip. Bound to localhost only: this is a dev
+    # endpoint and must not be reachable from the LAN just because a test
+    # needs it. The tunnel is the deliberate, temporary exposure.
+    ports:
+      - "127.0.0.1:8000:8000"
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      # The application itself.
+      - ${ASTPP_REPO_ROOT}/web_interface/astpp:/var/www/html/astpp
+      # The add-on's module, mounted into place rather than copied, so the
+      # core tree in the repository never gains an untracked directory.
+      - ${ASTPP_REPO_ROOT}/web_interface/astpp/addons/Community/crypto_gateway/web_interface/astpp/application/modules/crypto_gateway:/var/www/html/astpp/application/modules/crypto_gateway
+      # The add-on config directory, mounted the same way. ASTPP scans
+      # application/config/addons/<name>/ for constants.php, hooks.php and
+      # routes.php; ours provides the earliest-possible output buffer.
+      - ${ASTPP_REPO_ROOT}/web_interface/astpp/addons/Community/crypto_gateway/web_interface/astpp/application/config/addons/crypto_gateway:/var/www/html/astpp/application/config/addons/crypto_gateway
+    working_dir: /var/www/html/astpp
+    environment:
+      CRYPTO_GATEWAY_HARNESS: "1"
