@@ -1,6 +1,13 @@
 DELETE FROM `cron_settings` WHERE `name` = 'Crypto Reconcile';
-DELETE FROM `system` WHERE `name` IN ('crypto_processor', 'crypto_webhook_secret', 'crypto_paymento_api_key', 'crypto_nowpayments_api_key', 'crypto_accept_attestation', 'crypto_markup_percent', 'crypto_min_topup', 'crypto_max_topup', 'crypto_sandbox', 'crypto_reconcile_batch', 'crypto_quote_lifetime', 'crypto_review_notify');
-UPDATE userlevels AS ul CROSS JOIN (SELECT CONCAT(',',GROUP_CONCAT(id)) AS id FROM menu_modules WHERE module_url IN ('crypto_gateway/cryptopay/','crypto_gateway/pending/','crypto_gateway/payments/','crypto_gateway/cryptosettings/')) AS mm SET ul.module_permissions = REPLACE(ul.module_permissions, mm.id, '');
+DELETE FROM `system` WHERE `name` IN ('crypto_processor', 'crypto_webhook_secret', 'crypto_paymento_api_key', 'crypto_nowpayments_api_key', 'crypto_accept_attestation', 'crypto_markup_percent', 'crypto_min_topup', 'crypto_max_topup', 'crypto_sandbox', 'crypto_reconcile_batch', 'crypto_reconcile_secret', 'crypto_quote_lifetime', 'crypto_review_notify');
+SET @a := (SELECT MAX(id) FROM menu_modules WHERE module_url='crypto_gateway/cryptopay/');
+SET @b := (SELECT MAX(id) FROM menu_modules WHERE module_url='crypto_gateway/pending/');
+SET @c := (SELECT MAX(id) FROM menu_modules WHERE module_url='crypto_gateway/payments/');
+SET @d := (SELECT MAX(id) FROM menu_modules WHERE module_url='crypto_gateway/cryptosettings/');
+UPDATE userlevels SET module_permissions = TRIM(BOTH ',' FROM REPLACE(CONCAT(',',module_permissions,','), CONCAT(',',@a,','), ',')) WHERE @a IS NOT NULL AND FIND_IN_SET(@a, module_permissions);
+UPDATE userlevels SET module_permissions = TRIM(BOTH ',' FROM REPLACE(CONCAT(',',module_permissions,','), CONCAT(',',@b,','), ',')) WHERE @b IS NOT NULL AND FIND_IN_SET(@b, module_permissions);
+UPDATE userlevels SET module_permissions = TRIM(BOTH ',' FROM REPLACE(CONCAT(',',module_permissions,','), CONCAT(',',@c,','), ',')) WHERE @c IS NOT NULL AND FIND_IN_SET(@c, module_permissions);
+UPDATE userlevels SET module_permissions = TRIM(BOTH ',' FROM REPLACE(CONCAT(',',module_permissions,','), CONCAT(',',@d,','), ',')) WHERE @d IS NOT NULL AND FIND_IN_SET(@d, module_permissions);
 DELETE FROM menu_modules WHERE module_url IN ('crypto_gateway/cryptopay/','crypto_gateway/pending/','crypto_gateway/payments/','crypto_gateway/cryptosettings/');
 DELETE FROM roles_and_permission WHERE module_name='crypto_gateway';
 DELETE FROM `default_templates` WHERE `name`='crypto_review_alert';

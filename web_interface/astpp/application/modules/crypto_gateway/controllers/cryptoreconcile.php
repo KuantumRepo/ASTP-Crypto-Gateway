@@ -41,9 +41,13 @@ if (!defined('BASEPATH')) {
  *      knowledge.
  *
  * Invoked by ASTPP's cron (the 'Crypto Reconcile' cron_settings row hits
- * crypto_gateway/cryptoreconcile/run via wget, the same unauthenticated
- * pattern every ASTPP cron endpoint uses) or from the CLI. Triggering it
- * costs an attacker at most one bounded sweep, serialised by the lock.
+ * crypto_gateway/cryptoreconcile/run/<secret> via wget) or from the CLI. Over
+ * HTTP it requires the shared secret the installer generated and embedded in
+ * that cron URL, compared with hash_equals(); a shell caller (CLI) is trusted
+ * without one. ASTPP's own cron endpoints are unauthenticated -- that is a
+ * weakness of the platform, not a licence to inherit it here, where an
+ * anonymous trigger would otherwise be a free way to drive outbound processor
+ * API calls and read the sweep's counts.
  *
  * @package crypto_gateway
  * @license AGPL-3.0-or-later
@@ -72,9 +76,28 @@ class Cryptoreconcile extends MX_Controller
         $this->load->library('crypto_notify');
     }
 
-    public function run()
+    public function run($key = '')
     {
         $settings = $this->_settings();
+
+        // HTTP callers must present the shared secret the installer generated
+        // and wrote into the cron URL. A shell (CLI) already has full control of
+        // the box, so it is trusted without one -- that is how the slice tests
+        // and manual ops invoke it. "Every ASTPP cron endpoint is
+        // unauthenticated" describes the platform's weakness; it is not a reason
+        // to inherit it. Without this, an anonymous caller drives up to
+        // crypto_reconcile_batch outbound processor API calls per hit -- a free
+        // rate-limit-exhaustion and reconnaissance tool.
+        if (php_sapi_name() !== 'cli') {
+            $expected = (string) $settings['crypto_reconcile_secret'];
+            // hash_equals is constant-time; a mismatch, or a secret that was
+            // never generated, gets the same blank 404 as a path that does not
+            // exist -- no oracle either way.
+            if ($expected === '' || !hash_equals($expected, (string) $key)) {
+                $this->output->set_status_header(404);
+                return;
+            }
+        }
 
         $counts = array(
             'expired' => 0, 'attempted' => 0, 'credited' => 0,
@@ -216,7 +239,7 @@ class Cryptoreconcile extends MX_Controller
     private function _settings()
     {
         $keys = array_merge(Crypto_processor_factory::setting_keys(), array(
-            'crypto_reconcile_batch', 'crypto_quote_lifetime',
+            'crypto_reconcile_batch', 'crypto_quote_lifetime', 'crypto_reconcile_secret',
         ));
 
         $out = array();

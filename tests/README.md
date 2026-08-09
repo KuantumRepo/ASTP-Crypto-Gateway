@@ -139,6 +139,66 @@ kept in the module for now so the matrix can be re-run after every later slice.
 
 ---
 
+# Slice 10 — routes resolve, and pages actually render
+
+`run_render.sh` (+ `route_resolve_probe.php`), run by `run_docker.sh` after
+slice 9. This is the only test that resolves an installed URL through the router
+and renders a page over HTTP with a real session; every earlier slice exercised
+controller classes directly.
+
+**Part 1.** Every `menu_modules` and `cron_settings` URL the installer writes
+must resolve, the `MX_Router::locate()` way, to a controller FILE at the exact
+case used (case-sensitive on the Linux image — this is where a mis-cased
+controller 404s) and a public, routable method on it. Driven by the install SQL,
+so a new menu/cron row without a matching controller+method fails here.
+
+**Part 2.** Logs in a real admin and a real customer over HTTP and fetches each
+page, asserting the RIGHT status for the role and, for a 200, the content that
+page should render — each positive paired with a marker that must be ABSENT, so
+a blank or errored page cannot pass. It guards the settings-page regression
+(processor selector present, `class='sidemenu'` settings sidebar absent) and the
+role boundaries both ways (customer pages bounce an admin; the secrets page and
+the payments grid bounce a customer). See DECISIONS.md entry 27 for the two bugs
+it caught.
+
+**Done when** part 1 resolves every route and part 2's full matrix is green; the
+canary (`CRYPTO_GATEWAY_CANARY=1`) must turn both parts red.
+
+---
+
+# Slice 11 — access-control gate
+
+`run_access_review.sh`, run by `run_docker.sh` after slice 10. For every
+controller and public method, as anonymous / customer(0) / reseller(1) /
+sub-admin(2) / super-admin(-1): a real HTTP request proves the intended answer.
+It creates the two roles the seed lacks (reseller, sub-admin), logs each in, and
+prints a status matrix plus explicit assertions:
+
+- **F1 regression** — the secrets page (`cryptosettings`) is **super-admin only**;
+  a reseller must be bounced. The controllers check the role positively and never
+  trust ASTPP's menu ACL (which fails open for resellers — DECISIONS.md entry 28).
+- **F3 regression** — the search/clearsearch methods carry their own role guard.
+- **Reconcile secret** — the installer generated one, the cron URL carries it, and
+  `run()` over HTTP refuses no-secret and wrong-secret (constant-time), runs on the
+  right one.
+- **Harness inert** — anonymous/customer HTTP calls to `setpassword`/`setbalance`/
+  `credit` change nothing.
+- **IDOR** — 9001 cannot resume or cancel 9002's pending top-up; 9002 can cancel
+  its own (so the negative is real).
+
+**Done when** every assertion holds; the canary (`CRYPTO_GATEWAY_CANARY=1`) must
+turn it red.
+
+## Packaging — `build_release.sh`
+
+Builds the release tarball containing ONLY what ships and self-verifies the
+exclusions: no `cryptoharness.php`, no `tests/`, no docker config, no dev keys,
+no internal docs, and every shipped `.php` is BASEPATH-guarded or a view. Run by
+`run_docker.sh` (host-side) after the slices. This is the fix for the dev tree
+being fetchable — the hazard is not in the artifact, so it cannot be served.
+
+---
+
 # Slice 2 — the webhook endpoint
 
 `run_slice2.sh`, run automatically by `run_docker.sh` after the slice 1 matrix.

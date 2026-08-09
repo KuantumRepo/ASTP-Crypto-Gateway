@@ -7,9 +7,21 @@ if (!defined('BASEPATH')) {
 /**
  * Crypto Gateway -- admin settings and health.
  *
- * ASTPP has no global auth hook; every controller guards itself inline
- * (see application/modules/systems/controllers/systems.php:41-42). This one
- * does the same.
+ * ASTPP has no global auth hook; every controller guards itself inline. This
+ * page holds processor secrets and an attestation switch that decides whether
+ * credits may rest on a processor's unverified word, so "logged in" is not a
+ * strong enough gate.
+ *
+ * SUPER-ADMIN ONLY, checked positively here. We do NOT lean on ASTPP's module
+ * ACL for the who-decision: permission.php:75 uses assignment (=) where it
+ * means comparison (==), so for a reseller the grant test is always true, and a
+ * reseller reaches any module whose menu id happens to sit in its (dangling,
+ * over-provisioned) seed permission list -- which on a stock install includes
+ * this page. That is fail-open, on every install. The rule this add-on follows
+ * after finding it: every controller states its own positive role requirement
+ * and trusts nothing else. Sub-admin (userlevel 2) is deliberately NOT admitted
+ * -- wiring that up means populating the per-account permissions record, a
+ * decision to take when it is actually needed, not half-made here.
  *
  * The health panel exists because the webhook's constant-response guarantee
  * depends on a php.ini setting that lives outside this add-on's control. A
@@ -26,6 +38,7 @@ class Cryptosettings extends MX_Controller
     {
         parent::__construct();
 
+        $this->load->helper('template_inheritance');
         $this->load->library('session');
         $this->load->database();
 
@@ -33,6 +46,14 @@ class Cryptosettings extends MX_Controller
 
         if ($this->session->userdata('user_login') == FALSE) {
             redirect(base_url() . '/astpp/login');
+        }
+
+        // Super-admin only. userlevel_logintype is the raw account type the
+        // session was opened with (-1 for super-admin); anything else -- customer,
+        // provider, reseller, sub-admin -- is bounced. Positive check by design:
+        // see the class docstring for why the menu ACL cannot be trusted here.
+        if ((string) $this->session->userdata('userlevel_logintype') !== '-1') {
+            redirect(base_url() . 'dashboard/');
         }
     }
 
@@ -54,12 +75,12 @@ class Cryptosettings extends MX_Controller
             'saved'      => (bool) $this->input->get('saved'),
         );
 
-        // The settings left panel (left_panel_setting_master) iterates $menu;
-        // built by the same model the core configuration screen uses, so our
-        // page shows the same tab strip as systems/configuration/*.
-        $this->load->model('systems/system_model');
-        $data['menu'] = $this->system_model->get_system_sidemenue();
-
+        // Full-width admin page (extends master.php only), like the grid
+        // screens. It is NOT a systems/configuration group, so it must not use
+        // left_panel_setting_master -- that template renders the systems-config
+        // tab sidebar and expects a $group_title, and grafting our page onto it
+        // was what made the settings page look "mixed into the configuration
+        // page" on a real install.
         $this->load->view('view_crypto_settings', $data);
     }
 

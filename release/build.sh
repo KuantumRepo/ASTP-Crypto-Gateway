@@ -55,8 +55,14 @@ cp -a web_interface     "$PKG/"
 cp -a static            "$PKG/"
 cp DECISIONS.md FIRST_LIVE_TOPUP.md INSTALL_NOTES.md PROCESSOR_CHECKLIST.md SYSTEM_REVIEW.md "$PKG/"
 
-# Guard: the dev-only tree must NOT have leaked into the package.
-if [ -e "$PKG/tests" ] || [ -e "$PKG/release" ]; then
+# The CLI test harness lives under web_interface/ but must NEVER ship: run under
+# the CLI SAPI it can set any account's password or balance and credit
+# arbitrarily. It is dev-only and its absence from the package is asserted below.
+HARNESS="$PKG/web_interface/astpp/application/modules/crypto_gateway/controllers/cryptoharness.php"
+rm -f "$HARNESS"
+
+# Guard: the dev-only tree and the harness must NOT be in the package.
+if [ -e "$PKG/tests" ] || [ -e "$PKG/release" ] || [ -e "$HARNESS" ]; then
     echo "ERROR: dev-only files leaked into the package" >&2
     exit 1
 fi

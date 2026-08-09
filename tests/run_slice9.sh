@@ -95,6 +95,16 @@ check "credit landed: balance"        "$BAL_AFTER_CREDIT" "112.50000"
 check "credit landed: ledger row"     "$LEDGER_AFTER_CREDIT" "1"
 check "credit landed: payment_transaction row" "$PT_AFTER_CREDIT" "1"
 
+# Capture our menu ids BEFORE uninstall deletes the rows. The old check joined
+# against menu_modules, which is empty by the time it ran -- so it passed while
+# orphaned ids sat in module_permissions forever (the F1 accumulation). Verify
+# against the captured ids instead.
+CRYPTO_IDS=$(sq "SELECT GROUP_CONCAT(id) FROM menu_modules WHERE module_name='crypto_gateway'")
+ORPHAN_COND="0"
+for _id in $(echo "$CRYPTO_IDS" | tr ',' ' '); do
+    ORPHAN_COND="$ORPHAN_COND OR FIND_IN_SET($_id,module_permissions)"
+done
+
 # Now UNINSTALL.
 OUT=$(run_sql "$UNINSTALL_SQL" uninstall)
 check "uninstall ran without error"   "$(echo "$OUT" | grep -c '^ran=')" "1"
@@ -108,7 +118,8 @@ check "balance unchanged by uninstall"         "$(sq "SELECT balance FROM accoun
 check "settings removed by uninstall"          "$(sq "SELECT COUNT(*) FROM \`system\` WHERE name IN ('crypto_processor','crypto_webhook_secret')")" "0"
 check "menu rows removed by uninstall"         "$(sq "SELECT COUNT(*) FROM menu_modules WHERE module_name='crypto_gateway'")" "0"
 check "cron row removed by uninstall"          "$(sq "SELECT COUNT(*) FROM cron_settings WHERE name='Crypto Reconcile'")" "0"
-check "userlevel refs cleaned"                 "$(sq "SELECT COUNT(*) FROM menu_modules m JOIN userlevels u ON FIND_IN_SET(m.id,u.module_permissions) WHERE m.module_name='crypto_gateway'")" "0"
+check "userlevel refs cleaned (no orphaned ids remain)" \
+    "$(sq "SELECT COUNT(*) FROM userlevels WHERE $ORPHAN_COND")" "0"
 
 # ---------------------------------------------------------------------------
 echo
@@ -122,6 +133,25 @@ check "still exactly one ledger row"  "$(sq "SELECT COUNT(*) FROM crypto_credit_
 check "balance still 112.50000"       "$(sq "SELECT balance FROM accounts WHERE id=$ACCOUNT")" "112.50000"
 check "settings back after reinstall" "$(sq "SELECT COUNT(*) FROM \`system\` WHERE name='crypto_processor'")" "1"
 check "menu back after reinstall"     "$(sq "SELECT COUNT(*) FROM menu_modules WHERE module_name='crypto_gateway'")" "4"
+
+# Defensive grant: each menu id lands ONLY in the userlevels the installer
+# intends -- never leaking into another via a dangling-id collision (F1).
+CP=$(sq "SELECT MAX(id) FROM menu_modules WHERE module_url='crypto_gateway/cryptopay/'")
+CS=$(sq "SELECT MAX(id) FROM menu_modules WHERE module_url='crypto_gateway/cryptosettings/'")
+check "cryptopay granted to userlevel 0 only" \
+    "$(sq "SELECT GROUP_CONCAT(userlevelid ORDER BY userlevelid) FROM userlevels WHERE FIND_IN_SET($CP,module_permissions)")" "0"
+check "cryptosettings granted to userlevel -1 only" \
+    "$(sq "SELECT GROUP_CONCAT(userlevelid ORDER BY userlevelid) FROM userlevels WHERE FIND_IN_SET($CS,module_permissions)")" "-1"
+
+# Defensive strip: simulate the F1 collision -- inject the cryptosettings id into
+# reseller (userlevel 1) as a dangling ref, reinstall, and confirm install PURGES
+# it from the unintended userlevel rather than leaving reseller the secrets menu.
+sq "UPDATE userlevels SET module_permissions=CONCAT_WS(',',NULLIF(module_permissions,''),$CS) WHERE userlevelid=1 AND NOT FIND_IN_SET($CS,module_permissions)"
+run_sql "$INSTALL_SQL" install >/dev/null
+check "install purges a colliding id from an unintended userlevel" \
+    "$(sq "SELECT COUNT(*) FROM userlevels WHERE userlevelid=1 AND FIND_IN_SET($CS,module_permissions)")" "0"
+check "  and keeps it on the intended one"    \
+    "$(sq "SELECT COUNT(*) FROM userlevels WHERE userlevelid=-1 AND FIND_IN_SET($CS,module_permissions)")" "1"
 
 # A webhook replay of the surviving credit must still be absorbed, not
 # re-credited -- the idempotency key outlived the reinstall.

@@ -824,6 +824,186 @@ reassembles with a dot between every digit); the folder name must equal
 
 ---
 
+## 27. Slice 10: routes resolve, and pages actually render (and two bugs it caught)
+
+**Why this slice exists.** Every slice before it exercised controller *classes*
+directly. Nothing ever asked the router to resolve an installed URL, and nothing
+ever rendered a page through a real HTTP request with a real session. The first
+live install surfaced exactly the two failures that gap allows: a settings page
+that rendered with the wrong chrome, and confusion over whether an admin hitting
+a customer URL was broken or by-design. A class-level suite is structurally
+blind to both.
+
+**Part 1 -- route resolution (`route_resolve_probe.php`).** Reads the install
+SQL, extracts every `menu_modules` and `cron_settings` URL, and resolves each
+one the way `MX_Router::locate()` does (sub-controller file, else module-default
+controller), asserting the controller FILE exists at the exact case used and the
+resolved method is public and routable. It runs on the Linux image, so
+`is_file()` is case-sensitive -- a menu row pointing at a mis-cased controller
+(the entry-25 bug) fails here. Driven by the SQL, so a new menu/cron row without
+a matching controller+method fails without anyone updating a list. Paired
+negatives prove the resolver can say no: a mis-cased module and a phantom method
+must both fail to resolve.
+
+**Part 2 -- render matrix (`run_render.sh`).** Starts `php -S`, logs in a real
+admin and a real customer over HTTP (password set to a known value by
+reproducing ASTPP's deterministic BF-ECB `encode()` from the same conf the app
+reads), and fetches each page. Every assertion is paired: a 200 page must
+contain the marker it is supposed to render AND must not contain a marker that
+would only appear on the wrong page or an error page, so a blank or errored
+response cannot pass. Role boundaries are checked both ways -- customer pages
+bounce an admin, admin pages bounce a customer.
+
+**Bug 1 the render test caught: the settings sidebar guard was the wrong marker.**
+The fix for the reported "mixed into the configuration page" symptom was to stop
+`view_crypto_settings.php` double-extending `left_panel_setting_master.php` (it
+now extends `master.php` only, like the grid pages). The regression guard I first
+wrote -- "page must not contain `systems/configuration/`" -- failed, because the
+standard admin nav carries one `systems/configuration/global` link on *every*
+admin page, the correct pages included. The real signature of the wrongly-grafted
+sidebar is the `<ul class='sidemenu'>` that only `left_panel_setting_master`
+emits. The guard now keys on `class='sidemenu'`; empirically both the settings
+page and the known-good payments page carry zero of them.
+
+**Bug 2 the render test caught: two admin-only / customer-only holes.**
+- `cryptosettings` held processor secrets and the attestation switch behind only
+  a `user_login` check -- any logged-in *customer* could read the health panel
+  and POST `save` to rotate secrets. Fixed by loading `astpp/form` in its
+  constructor, exactly as the core settings controller does
+  (`systems.php:34`): its `check_permissions()` admits only sessions whose
+  `permited_modules` lists this page, and the installer grants the cryptosettings
+  menu to userlevels -1 and 2 only. No bespoke role check to drift.
+- `cryptopay` (the top-up entry) had no role guard, so an admin who typed the URL
+  got the top-up form, and `create()` would open a charge crediting the admin's
+  own account. Added the same customer-only guard the pending list uses
+  (logintype 0 or 3), with a legible flash message on the bounce.
+
+**On the pending admin-bounce being "silent."** An admin hitting
+`crypto_gateway/pending` is stopped by ASTPP's own module ACL
+(`form.php` `check_permissions`, loaded by that controller for the grid helpers)
+*before* our `_customer_only()` runs, and redirected to the dashboard. That is
+graceful -- not a 404, blank, or crash -- and confirms the page is customer-only
+by design. The redirect shows no message only because core sets its deny notice
+with `set_userdata()` while the template reads `flashdata()`; that mismatch is in
+core, which this add-on does not modify. `cryptopay`, which loads no `astpp/form`,
+reaches our own guard and so bounces *with* a message.
+
+---
+
+## 28. Access-control review: the who-can-reach-what pass, and its rule
+
+**Why.** Slice 10 caught two access-control holes (a customer-reachable secrets
+page, a guardless top-up). Two holes of one kind means the kind was never
+tested: ten slices, a security pass and an audit all checked LOGIC, none logged
+in as the wrong role and tried a URL. So a focused pass did exactly that -- every
+controller and public method, as anonymous / customer(0) / provider(3) /
+reseller(1) / sub-admin(2) / super-admin(-1), proved with a real HTTP request per
+role per endpoint (`tests/run_access_review.sh`, slice 11).
+
+**The rule it established (F1).** NEVER trust ASTPP's menu ACL for the who-check.
+`libraries/astpp/permission.php:75` uses assignment (`$sub_main_module=`) where it
+means comparison, so for a reseller the grant test is always true, and a reseller
+reaches any module whose menu id sits in its (dangling, over-provisioned) seed
+permission list. On a stock schema our four menus land at ids 567-570, and
+userlevel 1 already lists 568 and 570 -- so a reseller reached the pending list
+and, worse, `cryptosettings` (processor secrets + the attestation switch). The
+ACL is fail-open, on every install. **Every controller now states its own
+positive role requirement and trusts nothing else.**
+
+**What was found and changed:**
+
+- **F1 (high) -- reseller reached the secrets page.** `cryptosettings` now checks
+  `userlevel_logintype === '-1'` positively and no longer loads `astpp/form`
+  (so it does not even run the buggy ACL). Super-admin only.
+- **`_admin_only()` under-checked.** It bounced only customers/providers, so a
+  reseller who passed the ACL would have reached the payments grid and the review
+  action. Rewritten as a positive super-admin check.
+- **F2 -- the userlevel-2 grant was inert.** The installer granted the admin
+  menus to userlevels -1 AND 2, but ASTPP gates sub-admins through the per-account
+  permissions JSON, which the add-on never populated -- so sub-admins were bounced
+  anyway. The misleading grant is removed; admin pages are super-admin only until
+  sub-admin support is a deliberate, wired-up decision.
+- **F3 -- four guardless methods.** `pending_search`, `pending_clearsearchfilter`,
+  `payments_search`, `payments_clearsearchfilter` relied on the constructor ACL
+  alone; a reseller reached one. Each now calls `_customer_only()` /
+  `_admin_only()`. (Blast radius had been small -- they mutate only the caller's
+  own session search state -- but it was the same category.)
+- **F4 -- the reconciler was unauthenticated.** "Every ASTPP cron endpoint is
+  unauthenticated" describes the platform's weakness, not a justification: an
+  anonymous caller could drive up to `crypto_reconcile_batch` outbound processor
+  API calls per hit and read the sweep counts. The installer now generates a
+  64-hex shared secret, stores it hidden (`is_display=1`, `crypto_secrets` group,
+  not user-editable), and embeds it in the cron URL; over HTTP `run()` requires it
+  via `hash_equals()` and 404s otherwise. CLI is exempt -- a shell already owns
+  the box, which is how the slice tests invoke it.
+- **F5 -- the harness shipped.** `cryptoharness` (setpassword/setbalance/credit on
+  any account) is HTTP-inert via its SAPI guard, but a money-moving test
+  controller has no business in a production docroot. It is now stripped from the
+  release tarball entirely, kept only in the dev tree for CLI slice tests.
+- **F6 -- the dev tree shipped and was partially fetchable.** Fixed at the source,
+  not with an .htaccess patch: `tests/build_release.sh` assembles a tarball
+  containing ONLY what ships (module.xml, database/, static/, web_interface/ minus
+  the harness, operator docs) and asserts the harness, `tests/`, docker config
+  (dev keys), and internal docs are absent, and that every shipped `.php` is
+  BASEPATH-guarded or a view. That tarball is the supported install artifact.
+
+**Clean, and proven so:** IDOR -- `pending_resume`/`pending_cancel` are scoped to
+the session account (model filters on `accountid`); with two real customers, 9001
+cannot touch 9002's top-up. The webhook exposes only `_remap`, signature-gated.
+No hardcoded real secrets, no `.DS_Store`/junk in the tree.
+
+**Slice 11 is the standing gate:** a status matrix plus positive/negative
+assertions for every role x surface, the reconcile-secret behaviour, harness
+inertness and the IDOR pair, with the canary wired in.
+
+---
+
+## 29. module_permissions is a leaky CSV -- clean up on uninstall, grant defensively on install
+
+**The ASTPP design flaw.** A userlevel's menu grants live in
+`userlevels.module_permissions` as a comma-separated string of `menu_modules`
+ids. ASTPP never garbage-collects it: uninstalling an add-on deletes its
+`menu_modules` rows but leaves their ids behind in every userlevel that had
+them, now pointing at nothing. `menu_modules.id` is AUTO_INCREMENT, so the next
+add-on's rows take fresh ids -- and sooner or later a fresh id equals one of the
+orphans a userlevel still carries. That userlevel silently "has" the new menu it
+was never granted. This is precisely the F1 mechanism (entry 28): the reseller's
+seed list already carried dangling ids, our installer's ids landed on two of
+them, and a reseller reached the secrets page. Every reinstall makes the next
+collision more likely. The flaw is ASTPP's; any add-on that adds menus inherits
+it.
+
+**Our part of it, fixed both ways:**
+
+- **Uninstall now actually strips our ids.** The previous cleanup
+  `REPLACE(module_permissions, CONCAT(',',GROUP_CONCAT(id)), '')` tried to remove
+  all four ids as one contiguous substring -- which never appears, because the
+  ids are scattered. It removed nothing. Each id is now stripped individually
+  from every userlevel with the comma-safe idiom
+  `TRIM(BOTH ',' FROM REPLACE(CONCAT(',',mp,','), CONCAT(',',@id,','), ','))`,
+  guarded by `FIND_IN_SET`.
+
+- **Install no longer assumes a fresh id is unclaimed.** For each menu it creates,
+  the installer first STRIPS that id from every userlevel (purging any dangling
+  collision), then grants it only to the intended ones. So even if our new id
+  lands on an orphan some userlevel is carrying, that userlevel does not keep it.
+  This also replaces the old `NOT LIKE CONCAT('%,', id)` guard, itself a latent
+  substring bug (id 67 matches inside 567). `FIND_IN_SET` is the right primitive.
+
+**The test had been lying too.** Slice 9's "userlevel refs cleaned" joined
+`menu_modules` -- already emptied by the time it ran -- so it read 0 no matter
+what remained. It now captures the ids BEFORE uninstall and asserts none survive
+in any userlevel afterwards, and adds two positive checks: each id is granted to
+its intended userlevel ONLY, and a deliberately injected collision on an
+unintended userlevel is purged by the next install.
+
+**Not retroactive.** Ids already orphaned on a server by the OLD broken uninstall
+are inert numbers (they resolve to no menu) and are only a hazard if a future
+menu reuses that exact id -- which the defensive install now neutralises anyway.
+They can be left; a fresh install is safe regardless.
+
+---
+
 ## Open items
 
 - **Admin menu integration** — the settings page is URL-reachable only. See

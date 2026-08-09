@@ -46,11 +46,24 @@ class Crypto_gateway extends MX_Controller
     // Guards. ASTPP has no global auth hook; every controller guards inline.
     // ------------------------------------------------------------------
 
-    /** Customer (0) or provider (3); everyone else to the dashboard. */
+    /**
+     * Customer (0) or provider (3); everyone else to the dashboard.
+     *
+     * Crypto Top-Ups and Resume/Cancel are customer-facing by design: the
+     * flow tops up the session account's own balance, and an admin has no
+     * account balance to top up. An admin who follows the URL is bounced
+     * rather than shown a broken page -- and told why, so the redirect does
+     * not read as the page silently failing to load. The admin's view of
+     * these payments is the separate Crypto Payments screen (_admin_only).
+     */
     private function _customer_only()
     {
         $type = (int) $this->session->userdata('logintype');
         if ($type !== 0 && $type !== 3) {
+            $this->session->set_flashdata('astpp_notification', gettext(
+                'Crypto Top-Ups is a customer-facing page for topping up an'
+                . ' account balance. To review crypto payments as an admin,'
+                . ' open Billing > Crypto Payments.'));
             redirect(base_url() . 'dashboard/');
         }
         $acc = $this->session->userdata('accountinfo');
@@ -60,13 +73,24 @@ class Crypto_gateway extends MX_Controller
         return (int) $acc['id'];
     }
 
-    /** Admin side; customers/providers to their portal (refill_coupon idiom). */
+    /**
+     * Admin side -- SUPER-ADMIN ONLY, checked positively.
+     *
+     * userlevel_logintype is the raw account type (-1 for super-admin). We do
+     * NOT trust ASTPP's module ACL for this: permission.php:75 uses assignment
+     * instead of comparison, so it fails open for resellers (logintype 1) on
+     * every install -- a reseller would otherwise reach the payments grid and
+     * the review action. Everything that is not super-admin is bounced here;
+     * customers/providers go to their own portal, everyone else to the
+     * dashboard.
+     */
     private function _admin_only()
     {
-        $type = (int) $this->session->userdata('logintype');
-        if ($type === 0 || $type === 3) {
-            redirect(base_url() . 'user/user/');
+        if ((string) $this->session->userdata('userlevel_logintype') === '-1') {
+            return;
         }
+        $type = (int) $this->session->userdata('logintype');
+        redirect(base_url() . (($type === 0 || $type === 3) ? 'user/user/' : 'dashboard/'));
     }
 
     // ------------------------------------------------------------------
@@ -104,6 +128,8 @@ class Crypto_gateway extends MX_Controller
 
     public function pending_search()
     {
+        $this->_customer_only();
+
         $ajax_search = $this->input->post('ajax_search', 0);
         if ($this->input->post('advance_search', TRUE) == 1) {
             $this->session->set_userdata('advance_search', $this->input->post('advance_search'));
@@ -118,6 +144,8 @@ class Crypto_gateway extends MX_Controller
 
     public function pending_clearsearchfilter()
     {
+        $this->_customer_only();
+
         $this->session->set_userdata('advance_search', 0);
         $this->session->set_userdata('pending_search', '');
     }
@@ -204,6 +232,8 @@ class Crypto_gateway extends MX_Controller
 
     public function payments_search()
     {
+        $this->_admin_only();
+
         $ajax_search = $this->input->post('ajax_search', 0);
         if ($this->input->post('advance_search', TRUE) == 1) {
             $this->session->set_userdata('advance_search', $this->input->post('advance_search'));
@@ -218,6 +248,8 @@ class Crypto_gateway extends MX_Controller
 
     public function payments_clearsearchfilter()
     {
+        $this->_admin_only();
+
         $this->session->set_userdata('advance_search', 0);
         $this->session->set_userdata('payments_search', '');
     }

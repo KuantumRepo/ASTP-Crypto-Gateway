@@ -67,6 +67,24 @@ class Cryptopay extends MX_Controller
             redirect(base_url() . 'login/login');
         }
 
+        // Customer-facing by design, exactly like the pending list and its
+        // Resume/Cancel actions (crypto_gateway::_customer_only): this flow moves
+        // funds into the session account's OWN balance, which only a customer (0)
+        // or provider (3) has. The top-up menu item is shown to customers only,
+        // but the URL is otherwise reachable -- this controller loads no
+        // astpp/form, so nothing else gates it -- and create() would happily open
+        // a charge crediting an admin's own account. An admin who reaches it is
+        // bounced, and told why, rather than shown a top-up form for an account
+        // that cannot be topped up.
+        $type = (int) $this->session->userdata('logintype');
+        if ($type !== 0 && $type !== 3) {
+            $this->session->set_flashdata('astpp_notification', gettext(
+                'Crypto Top-Up is a customer-facing page for topping up an'
+                . ' account balance. To review crypto payments as an admin,'
+                . ' open Billing > Crypto Payments.'));
+            redirect(base_url() . 'dashboard/');
+        }
+
         // Re-read rather than trusting the session copy: status, deletion and
         // account type can all have changed since login, and this decides
         // whether money may move.
