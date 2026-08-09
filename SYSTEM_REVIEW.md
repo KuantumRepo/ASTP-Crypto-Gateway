@@ -29,7 +29,8 @@ and a premature "success" makes people pay twice.
 
 | State | How it is entered | How it leaves | Human needed? |
 |---|---|---|---|
-| `OPEN` | `Cryptopay::create` inserts it before contacting the processor | → `CREDITED` (webhook/reconciler credit), `EXPIRED` (reconciler, past quote lifetime), `CANCELLED` (customer), `CLOSED_UNPAID` (terminal-but-uncreditable settlement) | No |
+| `OPEN` | `Cryptopay::create` inserts it before contacting the processor | → `CREDITED` (webhook/reconciler credit), `FAILED` (create_charge threw — see below), `EXPIRED` (reconciler, past quote lifetime), `CANCELLED` (customer), `CLOSED_UNPAID` (terminal-but-uncreditable settlement) | No |
+| `FAILED` | `Cryptopay::_place_charge` when `create_charge` throws (e.g. 403 INVALID_API_KEY). Marked immediately, in the same request; never got a `processor_ref` | → `CREDITED` only if money genuinely arrives later (credit path does not filter on status) | Yes — `review_reason=create_charge_failed:<cause>` reaches the admin queue |
 | `CREDITED` | `Crypto_settlement` on a creditable terminal state | Terminal. A *different* later settlement flags `review_reason=second_settlement` | Only if flagged |
 | `EXPIRED` | reconciler, `created_at` older than `crypto_quote_lifetime` | → `CREDITED` if a late settlement arrives (webhook or the reconciler's EXPIRED look-back), or `CLOSED_UNPAID` | No |
 | `CANCELLED` | `Crypto_gateway::pending_cancel`, customer action | → `CREDITED` if money genuinely arrives later (the credit path does not filter on status) | No |
@@ -43,9 +44,10 @@ bookkeeping, not refusals — matching the fact that cancelling our row cannot
 cancel the processor's invoice.
 
 `review_reason` is orthogonal to status: `second_settlement`, `quote_expired`,
-`cancelled_by_customer`, `terminal_without_creditable_settlement`. Only
-`second_settlement` and an `EXPIRED`/flagged row demand human attention, and
-both reach the admin queue (§3).
+`cancelled_by_customer`, `terminal_without_creditable_settlement`,
+`create_charge_failed:<cause>`. `second_settlement`, a flagged row, and a
+`create_charge_failed` row demand human attention, and all reach the admin
+queue (§3).
 
 ## 3. Every detection we built, traced to a screen
 
@@ -57,6 +59,8 @@ Detection that reaches no screen is worthless. Each one lands on the admin
 | Second settlement against a credited ref | `Crypto_settlement`, `review_reason=second_settlement:<ref>`, logged `error` | Admin grid, default **Needs Review** filter; **Reviewed** action records who/when |
 | Terminal-but-uncreditable (`CLOSED_UNPAID`) | `Crypto_settlement` | Admin grid, filter by status |
 | Expired quote | reconciler, `review_reason=quote_expired` | Admin grid, `EXPIRED` status |
+| Charge creation failed (bad key, sandbox mismatch, provider down) | `Cryptopay::_place_charge`, `review_reason=create_charge_failed:<cause>`, status `FAILED` | Admin grid, **Needs Review** filter — carries the real cause (e.g. `INVALID_API_KEY`) |
+| Missing PHP extension (bcmath / curl) | runtime `function_exists` check | Admin **Configuration → Crypto Gateway** health panel, CRITICAL with the apt command |
 | output_buffering off / early-buffer not loaded | runtime check | Admin **Configuration → Crypto Gateway** health panel (OK/WARN/CRITICAL) |
 | Confirmation basis per processor | registry + adapter | Same settings page, per-processor table |
 | Webhook exceptions, 403s, headers-already-sent | `log_message('error', ...)` | Web-server error log (documented in INSTALL_NOTES) |
@@ -67,12 +71,16 @@ must be watching it. Noted, not hidden.
 
 ## 4. The boring failures
 
-- **Processor down at quote time.** `create_charge` throws; the customer sees
-  "provider could not be reached". The `crypto_payment` row was already
-  inserted `OPEN` (with `processor_ref='pending:<order>'`, no `redirect_url`),
-  so it is an orphan that the reconciler expires and the cap counts until then.
-  No money involved; recoverable. *Minor cost:* an orphan holds a cap slot
-  until expiry or cancel.
+- **Processor fails at quote time.** `create_charge` throws (provider down, or a
+  403 INVALID_API_KEY from e.g. a sandbox key used against the live API). The
+  customer sees "provider could not be reached". The `crypto_payment` row, which
+  was inserted `OPEN` before the call, is marked `FAILED` **in the same request**
+  — collision key released, cap slot freed, and the real cause written to
+  `review_reason` where the admin queue surfaces it. It does **not** wait for the
+  reconciler. This closes the real-server incident where three failed attempts
+  left three OPEN rows, ate all three pending slots, and locked the customer out
+  for 48h while the cause (a 403) vanished into a non-existent log file. Covered
+  by slice 12. No money involved; recoverable.
 - **Processor down at reconcile.** Bounded: 3 consecutive transport errors
   abort the run, rows rotate least-recently-tried, batch is capped. A dead
   processor costs 3 calls, not one per open row. Tested (slice 7 D).

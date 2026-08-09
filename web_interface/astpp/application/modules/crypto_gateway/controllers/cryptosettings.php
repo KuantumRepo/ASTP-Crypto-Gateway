@@ -147,6 +147,43 @@ class Cryptosettings extends MX_Controller
     {
         $out = array();
 
+        // ---- Required PHP extensions -------------------------------------
+        //
+        // bcmath and cURL are not PHP core and are NOT installed by ASTPP's own
+        // installer, so a stock host can lack them -- and the add-on cannot
+        // function without them. A real Debian 11 install fatalled the top-up
+        // page with "Call to undefined function bccomp()"; it only worked in
+        // Docker because that image happens to install bcmath. Checked first:
+        // if this is red, nothing else about the gateway can work.
+        $missing_ext = array();
+        foreach (Crypto_processor_factory::required_extensions() as $ext) {
+            if (function_exists($ext['fn'])) {
+                continue;
+            }
+            $missing_ext[] = $ext['ext'];
+            $out[] = array(
+                'level'  => 'critical',
+                'title'  => 'Required PHP extension missing: ' . $ext['ext'],
+                'detail' => 'The PHP ' . $ext['ext'] . ' extension is not loaded -- ' . $ext['why']
+                    . ' ASTPP\'s installer does not install it, so a stock host can be missing it.',
+                'fix'    => 'sudo apt-get install ' . $ext['pkg']
+                    . ' , then restart PHP (php-fpm or apache2) and reload this page.',
+            );
+        }
+        if (empty($missing_ext)) {
+            $names = array();
+            foreach (Crypto_processor_factory::required_extensions() as $ext) {
+                $names[] = $ext['ext'];
+            }
+            $out[] = array(
+                'level'  => 'ok',
+                'title'  => 'Required PHP extensions are loaded',
+                'detail' => implode(', ', $names) . ' present. These are not PHP core and'
+                    . ' are not installed by ASTPP, so they are verified here rather than assumed.',
+                'fix'    => '',
+            );
+        }
+
         // ---- The constant-response guarantee -----------------------------
         //
         // Two independent facts decide this, and they fail differently:

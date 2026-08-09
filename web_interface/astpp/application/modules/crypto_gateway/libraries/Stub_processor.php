@@ -91,6 +91,17 @@ class Stub_processor implements Crypto_processor
             throw new Crypto_processor_error('bad_request_object');
         }
 
+        // Harness-only: drive the create_charge FAILURE path -- the path that
+        // went untested and left OPEN rows stranded on the real server when a
+        // 403 INVALID_API_KEY came back. Gated on the harness env exactly like
+        // the sandbox case hook, so it can never fire in production.
+        if (getenv('CRYPTO_GATEWAY_HARNESS') === '1') {
+            $fail = getenv('CRYPTO_GATEWAY_STUB_CREATE_FAIL');
+            if ($fail !== false && $fail !== '') {
+                throw new Crypto_processor_error((string) $fail);
+            }
+        }
+
         // Deterministic, so a test can predict the ref from the order ref.
         $ref = 'stub' . substr(hash('sha256', $req->order_ref), 0, 28);
 

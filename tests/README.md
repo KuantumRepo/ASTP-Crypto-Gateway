@@ -10,7 +10,7 @@ Delivered:
 
 | Path | What |
 |---|---|
-| `database/crypto_gateway_1.0.1.sql` | `crypto_credit_ledger`, `crypto_payment` |
+| `database/crypto_gateway_1.0.2.sql` | `crypto_credit_ledger`, `crypto_payment` |
 | `database/uninstall.sql` | drops nothing, on purpose |
 | `libraries/Crypto_processor.php` | interface + value objects |
 | `libraries/Crypto_credit.php` | **the gate** |
@@ -41,7 +41,7 @@ the SQL by hand:
 
 ```sh
 cp -r addons/Community/crypto_gateway/web_interface/astpp/. /var/www/html/astpp/
-mysql <yourdb> < addons/Community/crypto_gateway/database/crypto_gateway_1.0.1.sql
+mysql <yourdb> < addons/Community/crypto_gateway/database/crypto_gateway_1.0.2.sql
 ```
 
 The SQL is `CREATE TABLE IF NOT EXISTS`, so re-running it is safe.
@@ -188,6 +188,32 @@ prints a status matrix plus explicit assertions:
 
 **Done when** every assertion holds; the canary (`CRYPTO_GATEWAY_CANARY=1`) must
 turn it red.
+
+# Slice 12 — the processor-fails-at-quote-time path
+
+`run_slice12.sh` (+ `ext_audit_probe.php`), run by `run_docker.sh` after slice
+11. Every earlier slice assumed `create_charge` succeeds; the real server proved
+what happens when it does not (a 403 INVALID_API_KEY from a sandbox key used
+against the live API). Parts:
+
+- **A — extension audit** (`ext_audit_probe.php`): statically asserts the add-on
+  calls nothing from an undeclared PHP extension. Driven by
+  `Crypto_processor_factory::required_extensions()` (bcmath, curl), plus ASTPP's
+  baseline (gettext) and guarded optionals (mbstring). This is the regression
+  guard the bcmath dependency never had — bcmath is not core, ASTPP does not
+  install it, and only the dev Docker image was hiding it.
+- **B — the FAILED row**: a failed `create_charge` marks its row `FAILED` in the
+  same request (not left `OPEN`), records the real cause in `review_reason`, and
+  releases the collision key and cap slot. Driven by a harness-gated
+  `create_charge` failure hook on the stub.
+- **C — cap ↔ list agree**: paired positive — three *successful* top-ups block
+  the fourth, and all three are visible/cancellable in the pending list. The cap
+  count and the pending list read one definition (`status='OPEN'`).
+- **D — detection reaches eyes**: the admin Crypto Payments grid shows the FAILED
+  rows with `INVALID_API_KEY` and a NEEDS REVIEW badge.
+
+**Done when** all parts pass; the canary (`CRYPTO_GATEWAY_CANARY=1`) turns both
+the probe and the script red.
 
 ## Packaging — `build_release.sh`
 

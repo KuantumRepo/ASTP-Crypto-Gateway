@@ -331,7 +331,7 @@ class Crypto_credit
         $out['processor_ref'] = $ref;
 
         $accountid = isset($a['accountid']) ? $a['accountid'] : 0;
-        if (!ctype_digit((string) $accountid) || (int) $accountid < 1) {
+        if (!preg_match('/^[0-9]+$/', (string) $accountid) || (int) $accountid < 1) {
             return array('__reject' => 'bad_accountid');
         }
         $out['accountid'] = (int) $accountid;

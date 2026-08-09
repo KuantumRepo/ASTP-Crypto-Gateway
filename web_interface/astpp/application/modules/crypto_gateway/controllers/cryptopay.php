@@ -137,12 +137,12 @@ class Cryptopay extends MX_Controller
         // At most three concurrent OPEN top-ups per account. Each one holds a
         // unique quoted amount (a collision key), so unbounded clicking would
         // pollute the amount space; three covers any honest use. The customer
-        // is not trapped behind the cap: pending top-ups can be cancelled from
-        // the pending list, which releases the key the same way expiry does.
-        $open = $this->db->query(
-            "SELECT COUNT(*) AS c FROM crypto_payment WHERE accountid = ? AND status = 'OPEN'",
-            array((int) $this->account['id']));
-        if (is_object($open) && (int) $open->row()->c >= 3) {
+        // is not trapped behind the cap: every row that counts here is an OPEN
+        // row the pending list shows with a Cancel button -- count_open_topups()
+        // is the SAME query the list uses, so the number the customer is told
+        // and the rows they can act on cannot disagree.
+        $this->load->model('crypto_gateway_model');
+        if ($this->crypto_gateway_model->count_open_topups((int) $this->account['id']) >= 3) {
             return $this->_fail('too_many_pending');
         }
 
@@ -184,10 +184,14 @@ class Cryptopay extends MX_Controller
      * Reserve a unique quoted amount, then open the charge.
      *
      * Order matters. The crypto_payment row is written FIRST, and only then is
-     * the processor contacted. If the processor call fails we are left with an
-     * unused OPEN row, which is harmless and reconcilable. The other order --
-     * charge first, record second -- risks a customer paying against a charge
-     * we have no record of, which is unrecoverable without manual work.
+     * the processor contacted. The other order -- charge first, record second --
+     * risks a customer paying against a charge we have no record of, which is
+     * unrecoverable without manual work. But a row written before a call that
+     * then FAILS must not be left OPEN: it never got a processor_ref, so it can
+     * never be paid or resumed, and as OPEN it would hold a pending slot for the
+     * full quote lifetime and count against the cap. So a failed create_charge
+     * marks its row terminal FAILED immediately (below), releasing the slot and
+     * recording the cause -- it does not wait for the reconciler to expire it.
      *
      * The uniqueness of the quoted amount is enforced by
      * crypto_payment.uq_payment_collision, not by looking first. Two customers
@@ -248,7 +252,24 @@ class Cryptopay extends MX_Controller
             $req->email             = isset($this->account['email']) ? (string) $this->account['email'] : '';
             $req->processor_options = $this->_processor_options($settings);
 
-            $opened = $processor->create_charge($req);
+            try {
+                $opened = $processor->create_charge($req);
+            } catch (Exception $e) {
+                // The call failed AFTER the row was written. Mark it terminal
+                // FAILED now -- release the collision key and free the pending
+                // slot -- and record the REAL cause where an admin will see it.
+                // log_message alone is useless here: on the real box
+                // application/logs did not exist, so a 403 INVALID_API_KEY
+                // vanished and the customer saw only "provider can't be
+                // reached". review_reason surfaces it on the admin review queue.
+                $this->db->query(
+                    "UPDATE crypto_payment SET status = 'FAILED',"
+                    . ' review_reason = ?, collision_key = NULL, updated_at = NOW()'
+                    . " WHERE id = ? AND status = 'OPEN'",
+                    array(substr('create_charge_failed: ' . $e->getMessage(), 0, 255),
+                        $payment_id));
+                throw $e;
+            }
 
             $this->db->query(
                 'UPDATE crypto_payment SET processor_ref = ?, redirect_url = ?,'

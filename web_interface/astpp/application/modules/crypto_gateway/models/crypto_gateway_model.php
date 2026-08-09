@@ -35,6 +35,25 @@ class Crypto_gateway_model extends CI_Model
     // from the session -- never from the request.
     // ------------------------------------------------------------------
 
+    /**
+     * How many top-ups currently hold a pending slot for this account.
+     *
+     * ONE definition of "pending", shared with the pending list below and with
+     * the create() cap: a top-up is pending iff status = 'OPEN'. The bug this
+     * closes: the cap counted OPEN rows while the list (no status filter) showed
+     * a different set, so a customer was told "3 pending" against rows the list
+     * did not show -- blocked with no way out. Both now read the same status, so
+     * every row that counts against the cap is a row the customer sees and can
+     * cancel. No build_search here: the cap is not the customer's filtered view.
+     */
+    public function count_open_topups($accountid)
+    {
+        $q = $this->db->query(
+            "SELECT COUNT(*) AS c FROM crypto_payment WHERE accountid = ? AND status = 'OPEN'",
+            array((int) $accountid));
+        return (is_object($q) && $q->num_rows()) ? (int) $q->row()->c : 0;
+    }
+
     public function get_pending_list($flag, $accountid, $start = '', $limit = '')
     {
         $this->db_model->build_search('pending_search');
@@ -55,6 +74,11 @@ class Crypto_gateway_model extends CI_Model
 
         $this->db->from('crypto_payment');
         $this->db->where('accountid', (int) $accountid);
+        // "Crypto Pending" shows exactly the pending set -- OPEN rows -- so it
+        // agrees, row for row, with count_open_topups() and the create() cap. A
+        // FAILED/EXPIRED/CANCELLED/CREDITED row is not pending and is not shown
+        // here; those are terminal and no longer hold a slot.
+        $this->db->where('crypto_payment.status', 'OPEN');
 
         if ($flag) {
             $this->db->order_by('crypto_payment.id', 'DESC');

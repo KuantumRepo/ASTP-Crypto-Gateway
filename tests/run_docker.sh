@@ -134,11 +134,14 @@ dc exec -T -e CRYPTO_GATEWAY_HARNESS=1 -e CRYPTO_GATEWAY_CANARY php bash /var/ww
 say "slice 11 -- access-control gate (every controller/method x every role)"
 dc exec -T -e CRYPTO_GATEWAY_HARNESS=1 -e CRYPTO_GATEWAY_CANARY php bash /var/www/html/astpp/addons/Community/crypto_gateway/tests/run_access_review.sh "$APP" || FAILED=$((FAILED+1))
 
+say "slice 12 -- processor-fails-at-quote-time (ext audit + FAILED path + cap/list)"
+dc exec -T -e CRYPTO_GATEWAY_HARNESS=1 -e CRYPTO_GATEWAY_CANARY php bash /var/www/html/astpp/addons/Community/crypto_gateway/tests/run_slice12.sh "$APP" || FAILED=$((FAILED+1))
+
 say "packaging -- release tarball contains ONLY what ships (host-side)"
 # Runs on the host: it assembles the shipped subset from the repo tree and
 # asserts the harness, tests/, docker config and internal docs are excluded.
 bash "$HERE/build_release.sh" || FAILED=$((FAILED+1))
 
 say "result"
-if [ "$FAILED" -eq 0 ]; then echo "ALL SLICES PASS (1: idempotency, 2: webhook, 3: Paymento, 8: NOWPayments+factory, 4: customer flow, 6: surfaces, 7: reconciler, 9: packaging, 10: routes+render, 11: access-control) + release packaging"; exit 0; fi
+if [ "$FAILED" -eq 0 ]; then echo "ALL SLICES PASS (1: idempotency, 2: webhook, 3: Paymento, 8: NOWPayments+factory, 4: customer flow, 6: surfaces, 7: reconciler, 9: packaging, 10: routes+render, 11: access-control, 12: quote-failure path) + release packaging"; exit 0; fi
 echo "$FAILED check group(s) FAILED"; exit 1

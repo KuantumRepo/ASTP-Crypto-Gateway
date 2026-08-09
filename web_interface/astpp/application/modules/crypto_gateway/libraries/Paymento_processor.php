@@ -381,7 +381,7 @@ class Paymento_processor implements Crypto_processor
             return Crypto_payment_state::UNKNOWN;
         }
 
-        if (is_string($raw) && !ctype_digit($raw)) {
+        if (is_string($raw) && !preg_match('/^[0-9]+$/', $raw)) {
             switch (strtolower(trim($raw))) {
                 case 'initialize':       return Crypto_payment_state::PENDING;
                 case 'pending':          return Crypto_payment_state::PENDING;

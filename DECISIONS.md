@@ -1004,6 +1004,57 @@ They can be left; a fresh install is safe regardless.
 
 ---
 
+## 30. The quote-time failure path (four real-server bugs, one untested branch)
+
+A second live deployment surfaced four bugs, all downstream of one thing no test
+had ever exercised: **the processor call FAILING at quote time.** Root trigger on
+the box: `crypto_sandbox` was 0 while a sandbox key was configured, so the live
+API answered `403 INVALID_API_KEY`. The sandbox key itself was fine.
+
+- **bcmath was an undeclared, uninstalled dependency.** Every quote/credit/
+  settlement amount goes through `bccomp`/`bcadd`/`bcsub`; bcmath is not PHP core
+  and ASTPP's installer does not install it, so a stock Debian 11 top-up page
+  died with *"Call to undefined function bccomp()"*. It only ever worked because
+  the dev Docker image happens to install bcmath — the test environment was
+  hiding the dependency. Fix: `Crypto_processor_factory::required_extensions()`
+  is the single source of truth (bcmath, curl); the settings health panel checks
+  each at runtime and shows CRITICAL with the apt command; INSTALL_NOTES documents
+  them; `ctype_digit` was replaced with a core regex to drop one more extension;
+  and **slice 12's `ext_audit_probe` statically asserts the add-on calls nothing
+  from an undeclared extension** — the regression guard the missing declaration
+  never had. (mbstring stays, but it already had a `substr` fallback.)
+
+- **A failed `create_charge` stranded an OPEN row.** The row is written before
+  the API call (correct — the reverse risks a paid charge with no record). But on
+  failure it was left `OPEN`: three failures ate all three pending slots and
+  locked the customer out for 48h. SYSTEM_REVIEW called it "an orphan the
+  reconciler expires" — far too slow. Fix: a `create_charge` that throws now marks
+  its row terminal `FAILED` in the same request, releasing the collision key and
+  the cap slot.
+
+- **The cap count and the pending list used two definitions of "pending".** The
+  cap counted `status='OPEN'`; the list had no status filter (and its own search
+  layer), so a customer was told "3 pending" against rows the list did not show —
+  blocked with no way out. Fix: one definition. `count_open_topups()` and the
+  pending list both read `status='OPEN'`, so every row that counts against the
+  cap is a row the customer sees with a Cancel button. Proved at the boundary:
+  three successful top-ups block the fourth AND all three are visible.
+
+- **The real error was unfindable.** The customer saw "provider can't be reached"
+  for a 403 INVALID_API_KEY, and `log_message('error', ...)` wrote nothing —
+  `application/logs` did not exist on the host. A log you cannot rely on existing
+  is not a record. Fix: the failed row records the real cause in `review_reason`
+  (`create_charge_failed: http_status_403 ... INVALID_API_KEY`), which the admin
+  **Billing → Crypto Payments** grid surfaces with a NEEDS REVIEW badge —
+  verified against three real FAILED rows (detection reaches eyes).
+
+**The lesson, recorded so it is not re-learned:** a green suite that only ever
+drives the success path is telling you the happy path works, not that the system
+does. Slice 12 exists specifically for the failure branch, with paired positives,
+and the stub grew a harness-gated `create_charge` failure hook to drive it.
+
+---
+
 ## Open items
 
 - **Admin menu integration** — the settings page is URL-reachable only. See

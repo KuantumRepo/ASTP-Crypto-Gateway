@@ -25,6 +25,37 @@ Verify the rows exist without a login:
     SELECT menu_label, module_url FROM menu_modules WHERE module_name='crypto_gateway';
     -- expect 4 rows
 
+## Required PHP extensions (ASTPP's installer does NOT install these)
+
+The add-on hard-depends on two PHP extensions that are **not** PHP core and are
+**not** installed by ASTPP's own installer:
+
+- **bcmath** — every quote, credit and settlement amount is computed with
+  bcmath. Without it the customer top-up page fatals with *"Call to undefined
+  function bccomp()"*. (This bit a real Debian 11 install; it only worked in the
+  dev Docker image because that image installs bcmath.)
+- **curl** — the processor adapters reach the payment API over cURL. ASTPP's own
+  Debian install list includes `php-curl`, but a trimmed host can lack it.
+
+Install and restart PHP:
+
+    sudo apt-get install php-bcmath php-curl
+    sudo systemctl restart php*-fpm apache2   # whichever runs PHP on your host
+
+The **settings health panel checks both at runtime** and shows a CRITICAL banner
+with the exact command if either is missing — so a stock host tells you rather
+than failing with a blank page. (mbstring is used once but with a `substr`
+fallback, so it is optional.)
+
+## crypto_sandbox vs the sandbox key
+
+If you configure a **sandbox** API key, you must also turn **Use Processor
+Sandbox** on. With the sandbox key set but `crypto_sandbox = 0`, the adapter
+calls the **live** API with a sandbox key and the processor answers `403
+INVALID_API_KEY`. A failed charge is now marked FAILED immediately and its real
+cause is recorded on the admin review queue (Billing → Crypto Payments → filter
+*Needs Review*), so this misconfiguration is visible rather than silent.
+
 ## output_buffering must be on
 
 The webhook's constant-response guarantee depends on `output_buffering` in

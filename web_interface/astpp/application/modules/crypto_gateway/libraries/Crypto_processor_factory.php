@@ -210,4 +210,34 @@ class Crypto_processor_factory
             'crypto_sandbox',
         );
     }
+
+    /**
+     * PHP extensions this add-on HARD-depends on that are NOT guaranteed by PHP
+     * core and are NOT installed by ASTPP's own installer. This is the single
+     * source of truth: the settings health panel checks each one at runtime and
+     * shows CRITICAL with the apt command when it is missing, and the extension
+     * audit test (tests/run_slice12.sh) asserts the add-on calls nothing from an
+     * extension outside this list plus the always-available core and ASTPP's own
+     * baseline (gettext).
+     *
+     * bcmath is the one that bit a real Debian 11 install: every quote, credit
+     * and settlement amount goes through bccomp/bcadd/bcsub, and a stock ASTPP
+     * box has no bcmath -- the top-up page died with "Call to undefined function
+     * bccomp()". It only worked in Docker because that image installs it.
+     *
+     * 'fn' is a sentinel function the extension defines; 'pkg' is the Debian
+     * package. Versioned packages (php8.1-bcmath) also work -- the metapackage is
+     * given because it is version-agnostic.
+     *
+     * @return array of ['ext','fn','pkg','why']
+     */
+    public static function required_extensions()
+    {
+        return array(
+            array('ext' => 'bcmath', 'fn' => 'bccomp',   'pkg' => 'php-bcmath',
+                  'why' => 'every quote, credit and settlement amount is computed with bcmath; without it the top-up page fatals on bccomp().'),
+            array('ext' => 'curl',   'fn' => 'curl_init', 'pkg' => 'php-curl',
+                  'why' => 'the processor adapters reach the payment API over cURL; without it no charge can be created and no state fetched.'),
+        );
+    }
 }
