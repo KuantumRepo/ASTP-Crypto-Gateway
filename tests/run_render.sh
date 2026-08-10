@@ -33,7 +33,7 @@ APP="${1:-/var/www/html/astpp}"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ADDON_ROOT="$(cd "$HERE/.." && pwd)"
-INSTALL_SQL="$ADDON_ROOT/database/crypto_gateway_1.0.3.sql"
+INSTALL_SQL="$ADDON_ROOT/database/crypto_gateway_1.0.0.sql"
 MODULES_DIR="$APP/application/modules"
 CONF="/var/lib/astpp/astpp-config.conf"
 

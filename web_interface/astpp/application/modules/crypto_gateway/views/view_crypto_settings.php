@@ -4,41 +4,37 @@
 <? startblock('content') ?>
 
 <?php
-// Structure and classes follow ASTPP's own settings form (systems/views/
-// view_systemconf.php) on the Bootstrap 4 theme it actually ships: a
-// content_border card, sections headed by a bg-secondary bar, form-control-lg
-// inputs, a selectpicker dropdown (globally initialised in footer.php), and a
-// centred btn-success save. The page title is rendered by master.php from the
-// page-title block above, so it is not repeated here.
+// master.php drops this block straight inside <section class="page-wrap p-4">
+// with no Bootstrap container/row of its own, so we open our own row/col here.
+// The earlier version used col-*/float-left with no grid parent, which is why
+// the layout overflowed and the Save button ended up off-screen. Plain BS4
+// cards inside one col-12 fit the width and keep Save always visible.
 ?>
-<div class="p-4 col-md-12">
-  <div class="slice color-three float-left content_border col-12">
+<div class="row">
+  <div class="col-12">
 
     <?php if (!empty($saved)): ?>
-      <div class="alert alert-success">Settings saved.</div>
+      <div class="alert alert-success alert-dismissible fade show" role="alert">
+        Settings saved.
+        <button type="button" class="close" data-dismiss="alert" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+      </div>
     <?php endif; ?>
 
     <?php
-    // Health first, on purpose. A critical finding here means the endpoint's
-    // security guarantee is not holding, and that must not sit below the fold
-    // under a settings form. Alerts (which exist in BS4) are the right loud
-    // treatment for CRITICAL/WARNING and are kept as such.
+    // Health first: a CRITICAL here means the gateway cannot take payments, and
+    // that must sit above the form, not below the fold.
     ?>
-    <div class="card p-0 mb-4">
-      <h3 class="bg-secondary text-light p-3 rounded-top m-0">Gateway health</h3>
-      <div class="col-md-12 py-3">
+    <div class="card mb-4">
+      <div class="card-header bg-secondary text-light"><strong>Gateway health</strong></div>
+      <div class="card-body">
         <?php foreach ($health as $h):
             $class = $h['level'] === 'critical' ? 'alert-danger'
                    : ($h['level'] === 'warn' ? 'alert-warning' : 'alert-success');
-        ?>
-          <div class="alert <?php echo $class; ?>">
-            <strong>
-              <?php
-              echo $h['level'] === 'critical' ? 'CRITICAL: '
+            $tag = $h['level'] === 'critical' ? 'CRITICAL: '
                  : ($h['level'] === 'warn' ? 'WARNING: ' : 'OK: ');
-              echo htmlspecialchars($h['title'], ENT_QUOTES, 'UTF-8');
-              ?>
-            </strong>
+        ?>
+          <div class="alert <?php echo $class; ?> mb-2">
+            <strong><?php echo $tag . htmlspecialchars($h['title'], ENT_QUOTES, 'UTF-8'); ?></strong>
             <p class="mb-1"><?php echo htmlspecialchars($h['detail'], ENT_QUOTES, 'UTF-8'); ?></p>
             <?php if ($h['fix'] !== ''): ?>
               <p class="mb-0"><strong>Fix:</strong> <code><?php echo htmlspecialchars($h['fix'], ENT_QUOTES, 'UTF-8'); ?></code></p>
@@ -50,62 +46,62 @@
 
     <form method="post" action="<?php echo base_url(); ?>crypto_gateway/cryptosettings/save">
 
-      <div class="card p-0 mb-4">
-        <h3 class="bg-secondary text-light p-3 rounded-top m-0">Payment processor</h3>
-        <div class="col-md-12 py-3">
+      <div class="card mb-4">
+        <div class="card-header bg-secondary text-light"><strong>Payment processor</strong></div>
+        <div class="card-body">
 
           <div class="form-group">
             <label class="control-label" for="crypto_processor">Payment processor</label>
-            <select class="selectpicker form-control form-control-lg" id="crypto_processor" name="crypto_processor" data-width="100%">
+            <select class="selectpicker form-control" id="crypto_processor" name="crypto_processor" data-width="100%">
               <option value=""<?php echo $settings['crypto_processor'] === '' ? ' selected="selected"' : ''; ?>>Disabled</option>
               <?php foreach ($processors as $value => $entry):
                   $sel = ($settings['crypto_processor'] === $value) ? ' selected="selected"' : '';
               ?>
-                <option value="<?php echo htmlspecialchars($value, ENT_QUOTES, 'UTF-8'); ?>"<?php echo $sel; ?>>
-                  <?php echo htmlspecialchars($entry['label'], ENT_QUOTES, 'UTF-8'); ?>
-                </option>
+                <option value="<?php echo htmlspecialchars($value, ENT_QUOTES, 'UTF-8'); ?>"<?php echo $sel; ?>><?php echo htmlspecialchars($entry['label'], ENT_QUOTES, 'UTF-8'); ?></option>
               <?php endforeach; ?>
             </select>
           </div>
 
-          <?php
-          // At a glance: what each processor's "confirmed" actually means. An
-          // operator choosing a processor is choosing a standard of proof, and
-          // that should not be something they have to read the source to find.
-          ?>
-          <div class="card mt-3">
-            <div class="card-header"><strong>What "confirmed" rests on, per processor</strong></div>
-            <table class="table table-sm mb-0">
-              <thead>
+          <div class="form-group">
+            <div class="custom-control custom-switch">
+              <input type="checkbox" class="custom-control-input" id="crypto_sandbox" name="crypto_sandbox" value="1"
+                     <?php echo (isset($settings['crypto_sandbox']) && $settings['crypto_sandbox'] === '1') ? ' checked="checked"' : ''; ?> />
+              <label class="custom-control-label" for="crypto_sandbox"><strong>Use Processor Sandbox</strong></label>
+            </div>
+            <small class="form-text text-muted">
+              Testing only. When on, the adapter talks to the processor's sandbox API
+              (NOWPayments: <code>api-sandbox.nowpayments.io</code>) instead of production.
+              The API key must match: a <strong>sandbox</strong> key needs this ON, a
+              <strong>production</strong> key needs it OFF &mdash; a mismatch is answered
+              with <code>403 INVALID_API_KEY</code>. Turn OFF for go-live.
+            </small>
+          </div>
+
+          <?php // What each processor's "confirmed" rests on. Responsive so it never overflows. ?>
+          <div class="table-responsive mt-2">
+            <table class="table table-sm table-bordered mb-0">
+              <thead class="thead-light">
                 <tr><th>Processor</th><th>Basis</th><th>Meaning</th></tr>
               </thead>
               <tbody>
               <?php foreach ($processors as $value => $entry):
-                  $chain = ($entry['basis'] === Crypto_payment_state::BASIS_CHAIN_EVIDENCE);
+                  $chain  = ($entry['basis'] === Crypto_payment_state::BASIS_CHAIN_EVIDENCE);
                   $usable = in_array($entry['basis'], $accepted, true);
               ?>
                 <tr>
-                  <td>
-                    <?php echo htmlspecialchars($value, ENT_QUOTES, 'UTF-8'); ?>
-                    <?php if ($settings['crypto_processor'] === $value): ?>
-                      <span class="badge badge-primary">active</span>
-                    <?php endif; ?>
+                  <td class="text-nowrap">
+                    <?php echo htmlspecialchars($entry['label'], ENT_QUOTES, 'UTF-8'); ?>
+                    <?php if ($settings['crypto_processor'] === $value): ?><span class="badge badge-primary">active</span><?php endif; ?>
                   </td>
-                  <td>
-                    <span class="badge badge-<?php echo $chain ? 'success' : 'warning'; ?>">
-                      <?php echo $chain ? 'Verified on-chain' : 'Processor\'s word'; ?>
-                    </span>
+                  <td class="text-nowrap">
+                    <span class="badge badge-<?php echo $chain ? 'success' : 'warning'; ?>"><?php echo $chain ? 'Verified on-chain' : 'Processor\'s word'; ?></span>
                   </td>
                   <td>
                     <?php if ($chain): ?>
-                      Supplies per-transaction confirmation counts, which we check against
-                      its own stated requirement before crediting.
+                      Supplies per-transaction confirmation counts, checked against its own requirement before crediting.
                     <?php else: ?>
-                      Publishes no confirmation data. Crediting rests on its assertion that
-                      the payment settled.
-                      <?php if (!$usable): ?>
-                        <strong>Cannot credit while attestation is off.</strong>
-                      <?php endif; ?>
+                      Publishes no confirmation data; crediting rests on its assertion that the payment settled.
+                      <?php if (!$usable): ?><strong>Cannot credit while attestation is off.</strong><?php endif; ?>
                     <?php endif; ?>
                   </td>
                 </tr>
@@ -117,61 +113,56 @@
         </div>
       </div>
 
-      <div class="card p-0 mb-4">
-        <h3 class="bg-secondary text-light p-3 rounded-top m-0">Credentials</h3>
-        <div class="col-md-12 py-3">
-
+      <div class="card mb-4">
+        <div class="card-header bg-secondary text-light"><strong>Credentials</strong></div>
+        <div class="card-body">
           <?php
+          // Only the credentials the shipped, production processors use: the
+          // webhook signing secret and the NOWPayments API key. (Paymento is not
+          // a production processor, so its key is not shown.)
           $secrets = array(
-              'crypto_webhook_secret'      => array('Webhook signing secret',
-                  'Callbacks cannot be authenticated until one is set.'),
-              'crypto_paymento_api_key'    => array('Paymento API key', ''),
-              'crypto_nowpayments_api_key' => array('NOWPayments API key', ''),
+              'crypto_nowpayments_api_key' => array('NOWPayments API key',
+                  'The API key from your NOWPayments dashboard (not the IPN secret). Sandbox and production are separate accounts with separate keys.'),
+              'crypto_webhook_secret'      => array('Webhook / IPN signing secret',
+                  'The IPN secret NOWPayments signs callbacks with. Callbacks cannot be authenticated until one is set.'),
           );
           foreach ($secrets as $key => $meta):
           ?>
           <div class="form-group">
             <label class="control-label" for="<?php echo $key; ?>"><?php echo htmlspecialchars($meta[0], ENT_QUOTES, 'UTF-8'); ?></label>
-            <input type="password" class="form-control form-control-lg" id="<?php echo $key; ?>"
-                   name="<?php echo $key; ?>" value="" autocomplete="new-password" />
+            <input type="password" class="form-control" id="<?php echo $key; ?>" name="<?php echo $key; ?>" value="" autocomplete="new-password" />
             <small class="form-text text-muted">
               <?php if ($settings[$key] !== ''): ?>
                 Currently set. Leave blank to keep it; type a new value to rotate it.
               <?php else: ?>
                 Not set. <?php echo htmlspecialchars($meta[1], ENT_QUOTES, 'UTF-8'); ?>
               <?php endif; ?>
-              Rotation takes effect immediately and needs no code deployment.
             </small>
           </div>
           <?php endforeach; ?>
 
-          <div class="form-group">
-            <div class="form-check">
-              <input class="form-check-input" type="checkbox" id="crypto_accept_attestation"
-                     name="crypto_accept_attestation" value="1"
+          <div class="form-group mb-0">
+            <div class="custom-control custom-switch">
+              <input type="checkbox" class="custom-control-input" id="crypto_accept_attestation" name="crypto_accept_attestation" value="1"
                      <?php echo $settings['crypto_accept_attestation'] === '1' ? ' checked="checked"' : ''; ?> />
-              <label class="form-check-label" for="crypto_accept_attestation">
-                <strong>Credit on processor attestation</strong>
-              </label>
+              <label class="custom-control-label" for="crypto_accept_attestation"><strong>Credit on processor attestation</strong></label>
             </div>
             <small class="form-text text-muted">
-              Off by default, and it should stay off unless you mean it. When off, a payment
-              is credited only if the processor supplies per-transaction confirmation counts
-              that we verify ourselves. When on, a processor that publishes no confirmation
-              data at all can move a customer's balance on its own word that funds settled.
-              Either way, every credit records which basis it used, so the two remain
-              distinguishable afterwards.
+              Required for NOWPayments (it is custodial and publishes no on-chain confirmation data, so
+              it can only credit on its own word that funds settled). When off, a payment is credited
+              only if the processor supplies per-transaction confirmation counts we verify ourselves.
+              Every credit records which basis it used.
             </small>
           </div>
-
         </div>
       </div>
 
-      <center>
-        <div class="col-12 my-4">
-          <button type="submit" class="btn btn-success">Save</button>
+      <div class="card mb-4">
+        <div class="card-body text-center">
+          <button type="submit" class="btn btn-success btn-lg px-5"><?php echo gettext('Save'); ?></button>
         </div>
-      </center>
+      </div>
+
     </form>
 
   </div>

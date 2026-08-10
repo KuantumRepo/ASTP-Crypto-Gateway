@@ -114,6 +114,13 @@ class Cryptosettings extends MX_Controller
         $this->db->query('UPDATE `system` SET value = ? WHERE name = ?',
             array($attest, 'crypto_accept_attestation'));
 
+        // Same '1'/'0' contract. The factory switches to the processor's sandbox
+        // host only on exactly '1'. Without this handler there was no way to turn
+        // sandbox mode on from the UI at all -- it had to be set in SQL.
+        $sandbox = $this->input->post('crypto_sandbox') === '1' ? '1' : '0';
+        $this->db->query('UPDATE `system` SET value = ? WHERE name = ?',
+            array($sandbox, 'crypto_sandbox'));
+
         redirect(base_url() . 'crypto_gateway/cryptosettings/index?saved=1');
     }
 

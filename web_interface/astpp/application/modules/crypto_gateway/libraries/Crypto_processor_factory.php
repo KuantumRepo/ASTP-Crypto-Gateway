@@ -58,22 +58,25 @@ class Crypto_processor_factory
      */
     private static $registry = array(
         'stub' => array(
-            'file'  => 'Stub_processor.php',
-            'class' => 'Stub_processor',
-            'label' => 'Stub (testing only, never contacts a network)',
-            'basis' => Crypto_payment_state::BASIS_CHAIN_EVIDENCE,
+            'file'       => 'Stub_processor.php',
+            'class'      => 'Stub_processor',
+            'label'      => 'Stub (testing only, never contacts a network)',
+            'basis'      => Crypto_payment_state::BASIS_CHAIN_EVIDENCE,
+            'production' => false,   // test double: never selectable in production
         ),
         'paymento' => array(
-            'file'  => 'Paymento_processor.php',
-            'class' => 'Paymento_processor',
-            'label' => 'Paymento (untested against live -- not for production)',
-            'basis' => Crypto_payment_state::BASIS_CHAIN_EVIDENCE,
+            'file'       => 'Paymento_processor.php',
+            'class'      => 'Paymento_processor',
+            'label'      => 'Paymento',
+            'basis'      => Crypto_payment_state::BASIS_CHAIN_EVIDENCE,
+            'production' => false,   // dropped: interface proof only, untested vs live (DECISIONS 24)
         ),
         'nowpayments' => array(
-            'file'  => 'Nowpayments_processor.php',
-            'class' => 'Nowpayments_processor',
-            'label' => 'NOWPayments',
-            'basis' => Crypto_payment_state::BASIS_PROCESSOR_ATTESTATION,
+            'file'       => 'Nowpayments_processor.php',
+            'class'      => 'Nowpayments_processor',
+            'label'      => 'NOWPayments',
+            'basis'      => Crypto_payment_state::BASIS_PROCESSOR_ATTESTATION,
+            'production' => true,    // the one production-ready processor
         ),
     );
 
@@ -92,11 +95,20 @@ class Crypto_processor_factory
      */
     public static function available()
     {
+        // Under the harness the tests may drive stub/paymento, so expose all.
         if (getenv('CRYPTO_GATEWAY_HARNESS') === '1') {
             return self::$registry;
         }
-        $out = self::$registry;
-        unset($out['stub']);
+        // In production only processors flagged production-ready are offered --
+        // today that is NOWPayments alone. This keeps the test stub (about:blank
+        // checkout) and the dropped Paymento adapter out of the operator's
+        // dropdown, so neither can be selected by mistake.
+        $out = array();
+        foreach (self::$registry as $name => $entry) {
+            if (!empty($entry['production'])) {
+                $out[$name] = $entry;
+            }
+        }
         return $out;
     }
 
