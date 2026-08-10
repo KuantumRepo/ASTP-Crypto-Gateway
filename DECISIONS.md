@@ -1055,6 +1055,45 @@ and the stub grew a harness-gated `create_charge` failure hook to drive it.
 
 ---
 
+## 31. Two more from the live server: the stub was selectable, and the grid never fired
+
+Both found by a customer trying to top up on the real box, both invisible to a
+test suite that checks HTML and controller classes but never runs the page's JS.
+
+**The test stub was an operator-selectable processor.** `available()` returned
+the whole registry, including `stub` -- whose `create_charge` returns an
+`about:blank#<ref>` "redirect". Selecting it (which the operator did) made every
+"Next" 302 to `https://host/about:blank#...` and dead-end, while each click still
+opened an OPEN row. A test double must never be a production choice. Fix:
+`available()` excludes `stub` unless the harness is active (tests set the
+processor directly in SQL, so they do not need it listed); `save()` validates
+against `available()` so a crafted POST cannot store it; and the health panel
+shows CRITICAL -- *"Active processor is not usable by customers"* -- whenever the
+stored processor is not selectable. Paymento is relabelled "untested against live
+-- not for production" so it is not the next wrong pick. (You never type a
+NOWPayments URL: the adapter picks `api-sandbox.nowpayments.io` vs
+`api.nowpayments.io` from the sandbox toggle; a sandbox key with the toggle off
+is the `403 INVALID_API_KEY` from entry 30.)
+
+**The Crypto Pending grid was blank because build_grid ran too early.** The grid
+views called `build_grid("crypto_pending_grid", ...)` RAW at the top of the
+`extra_head` block. That block is emitted in the `<head>`; the grid's `<table>`
+lives in the content block (the `<body>`), which does not exist yet when the head
+is parsed. So `build_grid` attached to nothing, made no data request, and the
+grid rendered blank -- on the live server the customer saw an empty page and the
+*only* network request was Google Analytics. Every core ASTPP grid view wraps the
+call in `$(document).ready(...)`; ours did not. Fix: wrap it, in both grid views.
+
+**Why the tests missed it, and the new guard.** Slice 10 renders the page over
+HTTP and greps the HTML -- it never executes the JavaScript, so a grid that
+fails to initialise at runtime still "contains `crypto_pending_grid`" and passes.
+A faithful catch needs a headless browser the Docker suite does not have, so the
+pragmatic guard is static: slice 10 now asserts `build_grid(` never appears at
+column 0 in a grid view (i.e. it is always wrapped). It documents the real fix:
+the honest test is a browser that asserts the `pending_json` XHR actually fires.
+
+---
+
 ## Open items
 
 - **Admin menu integration** — the settings page is URL-reachable only. See

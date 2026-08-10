@@ -33,7 +33,7 @@ APP="${1:-/var/www/html/astpp}"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ADDON_ROOT="$(cd "$HERE/.." && pwd)"
-INSTALL_SQL="$ADDON_ROOT/database/crypto_gateway_1.0.2.sql"
+INSTALL_SQL="$ADDON_ROOT/database/crypto_gateway_1.0.3.sql"
 MODULES_DIR="$APP/application/modules"
 CONF="/var/lib/astpp/astpp-config.conf"
 
@@ -100,6 +100,36 @@ if php "$HERE/route_resolve_probe.php" "$INSTALL_SQL" "$MODULES_DIR"; then
 else
     fail "route_resolve_probe" "one or more installed routes did not resolve"
 fi
+
+# ---------------------------------------------------------------------------
+# Part 1b -- grid views initialise inside $(document).ready
+#
+# The <script> that calls build_grid() is emitted in the <head>, but the grid
+# <table> lives in the content block (the <body>) and does not exist yet when
+# the head is parsed. A RAW build_grid() call there attaches to nothing, fires
+# no data request, and the grid renders blank -- which is exactly how the
+# customer's Crypto Pending page showed up empty on the live server. Core ASTPP
+# grid views all wrap the call in $(document).ready. The HTTP render checks
+# below cannot catch this (they do not run JS), so assert it statically: every
+# build_grid( in a crypto grid view must be indented (inside a ready handler),
+# never at column 0.
+# ---------------------------------------------------------------------------
+echo
+echo "Part 1b. grid views call build_grid inside document.ready (not raw in <head>)"
+VIEWS_DIR="$APP/application/modules/crypto_gateway/views"
+for gv in view_crypto_pending.php view_crypto_payments.php; do
+    f="$VIEWS_DIR/$gv"
+    if ! grep -q 'build_grid(' "$f"; then
+        fail "$gv build_grid" "no build_grid call found"
+        continue
+    fi
+    # A raw top-level call sits at column 0; a wrapped one is indented.
+    if grep -qE '^build_grid\(' "$f"; then
+        fail "$gv build_grid" "called RAW at top level -- grid will be blank; wrap in \$(document).ready"
+    else
+        pass "$gv build_grid" "wrapped (indented), not raw at <head> top level"
+    fi
+done
 
 # ---------------------------------------------------------------------------
 # Part 2 -- render matrix

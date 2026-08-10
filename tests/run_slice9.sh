@@ -20,7 +20,7 @@ set -u
 APP="${1:-/var/www/html/astpp}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ADDON="$APP/addons/Community/crypto_gateway"
-INSTALL_SQL="$ADDON/database/crypto_gateway_1.0.2.sql"
+INSTALL_SQL="$ADDON/database/crypto_gateway_1.0.3.sql"
 UNINSTALL_SQL="$ADDON/database/uninstall.sql"
 
 ACCOUNT=9001
@@ -45,7 +45,7 @@ echo "A. the package is shaped the way the installer expects"
 check "module.xml present"        "$([ -f "$ADDON/module.xml" ] && echo yes || echo no)" "yes"
 check "tech_name matches folder"  "$(grep -oE '<tech_name>[^<]+' "$ADDON/module.xml" | sed 's/<tech_name>//')" "crypto_gateway"
 check "status is production"      "$(grep -oE '<status>[^<]+' "$ADDON/module.xml" | sed 's/<status>//')" "production"
-check "version single-digit parts" "$(grep -oE '<version>[^<]+' "$ADDON/module.xml" | sed 's/<version>//')" "1.0.2"
+check "version single-digit parts" "$(grep -oE '<version>[^<]+' "$ADDON/module.xml" | sed 's/<version>//')" "1.0.3"
 check "install SQL named for the version" \
     "$([ -f "$INSTALL_SQL" ] && echo yes || echo no)" "yes"
 check "payload lives under web_interface/astpp" \

@@ -113,7 +113,7 @@ check "admin session established" "$LOGIN" "200"
 # Click Install: the real installer copies files and runs the SQL.
 INSTALL_OUT=$(inphp "
   J=/tmp/admin.jar
-  curl -sS -b \$J 'http://127.0.0.1:$PORT/index.php/addons/addons_install/Community/crypto_gateway/install/1.0.2/0.0.0'
+  curl -sS -b \$J 'http://127.0.0.1:$PORT/index.php/addons/addons_install/Community/crypto_gateway/install/1.0.3/0.0.0'
 ")
 # The installer echoes progress; a fatal SQL error prints 'Error Code'.
 check "installer reported no SQL error" \
@@ -141,7 +141,7 @@ check "email template installed" \
 check "addons-table row written" \
     "$(sq "SELECT COUNT(*) FROM addons WHERE package_name='crypto_gateway'")" "1"
 check "  with the installed version" \
-    "$(sq "SELECT version FROM addons WHERE package_name='crypto_gateway'")" "1.0.2"
+    "$(sq "SELECT version FROM addons WHERE package_name='crypto_gateway'")" "1.0.3"
 check "  and a non-empty file manifest" \
     "$(sq "SELECT LENGTH(files) > 2 FROM addons WHERE package_name='crypto_gateway'")" "1"
 

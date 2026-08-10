@@ -88,10 +88,11 @@ class Cryptosettings extends MX_Controller
     {
         $processor = (string) $this->input->post('crypto_processor');
 
-        // Only names on the factory's allowlist. Anything else disables the
-        // gateway rather than being stored, so a typo cannot leave the setting
-        // holding a value no adapter answers to.
-        if ($processor !== '' && !Crypto_processor_factory::is_known($processor)) {
+        // Only names an operator may actually SELECT. available() excludes the
+        // test stub in production, so a crafted POST cannot store it either --
+        // anything not selectable disables the gateway rather than being saved.
+        $selectable = Crypto_processor_factory::available();
+        if ($processor !== '' && !isset($selectable[$processor])) {
             $processor = '';
         }
 
@@ -252,6 +253,24 @@ class Cryptosettings extends MX_Controller
                 'detail' => 'The gateway is inert. Inbound webhooks are accepted and'
                     . ' discarded without crediting anything.',
                 'fix'    => 'Choose a processor below.',
+            );
+        } elseif (!isset(Crypto_processor_factory::available()[$settings['crypto_processor']])) {
+            // The stored processor is not one a human may select here -- in
+            // practice the test stub ('stub'), whose create_charge returns an
+            // about:blank redirect that dead-ends the customer at the top-up
+            // step. A charge is "created" and the row goes OPEN, but the browser
+            // goes nowhere, so pending slots fill and nothing can be paid.
+            $out[] = array(
+                'level'  => 'critical',
+                'title'  => 'Active processor is not usable by customers ('
+                    . htmlspecialchars($settings['crypto_processor'], ENT_QUOTES, 'UTF-8') . ')',
+                'detail' => 'The configured processor is the testing stub (or another'
+                    . ' name no adapter offers for real use). It cannot complete a'
+                    . ' top-up: "Next" redirects to about:blank, the charge is never'
+                    . ' really opened, and the customer is stranded while pending'
+                    . ' slots fill. No customer can top up in this state.',
+                'fix'    => 'Select NOWPayments below (with its API key and, for a'
+                    . ' sandbox key, "Use Processor Sandbox" turned on) and Save.',
             );
         }
 

@@ -10,7 +10,7 @@ Delivered:
 
 | Path | What |
 |---|---|
-| `database/crypto_gateway_1.0.2.sql` | `crypto_credit_ledger`, `crypto_payment` |
+| `database/crypto_gateway_1.0.3.sql` | `crypto_credit_ledger`, `crypto_payment` |
 | `database/uninstall.sql` | drops nothing, on purpose |
 | `libraries/Crypto_processor.php` | interface + value objects |
 | `libraries/Crypto_credit.php` | **the gate** |
@@ -41,7 +41,7 @@ the SQL by hand:
 
 ```sh
 cp -r addons/Community/crypto_gateway/web_interface/astpp/. /var/www/html/astpp/
-mysql <yourdb> < addons/Community/crypto_gateway/database/crypto_gateway_1.0.2.sql
+mysql <yourdb> < addons/Community/crypto_gateway/database/crypto_gateway_1.0.3.sql
 ```
 
 The SQL is `CREATE TABLE IF NOT EXISTS`, so re-running it is safe.

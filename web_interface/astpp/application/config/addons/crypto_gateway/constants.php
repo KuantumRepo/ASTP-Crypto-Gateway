@@ -87,7 +87,7 @@ if (!defined('BASEPATH')) {
  * "the buffer never loaded", which are otherwise indistinguishable from inside
  * the application.
  */
-define('CRYPTO_GATEWAY_EARLY_BUFFER', '1.0.2');
+define('CRYPTO_GATEWAY_EARLY_BUFFER', '1.0.3');
 
 /**
  * Only the webhook path. Matching on the request URI is crude, but the only

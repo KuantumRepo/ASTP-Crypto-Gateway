@@ -47,14 +47,30 @@ with the exact command if either is missing — so a stock host tells you rather
 than failing with a blank page. (mbstring is used once but with a `substr`
 fallback, so it is optional.)
 
-## crypto_sandbox vs the sandbox key
+## Pick a real processor (not the Stub) — and match sandbox to the key
 
-If you configure a **sandbox** API key, you must also turn **Use Processor
-Sandbox** on. With the sandbox key set but `crypto_sandbox = 0`, the adapter
-calls the **live** API with a sandbox key and the processor answers `403
-INVALID_API_KEY`. A failed charge is now marked FAILED immediately and its real
-cause is recorded on the admin review queue (Billing → Crypto Payments → filter
-*Needs Review*), so this misconfiguration is visible rather than silent.
+Two settings decide whether customers can top up. Get them right before launch.
+
+**1. Payment processor.** Select **NOWPayments**. The **Stub** is a testing
+double whose "checkout" is `about:blank` — selecting it makes every *Next* button
+dead-end at a blank page while pending slots fill up. As of v1.0.3 the Stub is no
+longer selectable in production and the health panel shows CRITICAL if it is
+somehow still the active processor; on an older build, just change it here.
+
+**2. Sandbox toggle must match the API key.** NOWPayments has two *separate*
+environments with *different* API hosts, dashboards, keys and IPN secrets — and
+**you never type a URL**; the adapter picks the host from the toggle:
+
+| Key you pasted | "Use Processor Sandbox" | Adapter calls |
+|---|---|---|
+| Sandbox key (sandbox dashboard) | **ON** | `api-sandbox.nowpayments.io` |
+| Live key (production dashboard) | **OFF** | `api.nowpayments.io` |
+
+A **mismatch** (e.g. a sandbox key with the toggle OFF) makes NOWPayments answer
+`403 INVALID_API_KEY`. When that happens the charge is marked FAILED immediately
+and the real cause is recorded on the admin review queue (Billing → Crypto
+Payments → filter *Needs Review*) — so the misconfiguration is visible, not
+silent. For go-live, use the **production** key with the toggle **OFF**.
 
 ## output_buffering must be on
 

@@ -1,7 +1,12 @@
 <? extend('master.php') ?>
 <? startblock('extra_head') ?>
 <script type="text/javascript">
-build_grid("crypto_payments_grid","",<? echo $grid_fields ?>,"");
+// build_grid MUST run inside $(document).ready -- see view_crypto_pending.php:
+// this runs in the <head> before the grid <table> in the body exists, so a raw
+// call attaches to nothing and the grid never loads. Core ASTPP grids do the same.
+$(document).ready(function(){
+    build_grid("crypto_payments_grid","",<? echo $grid_fields ?>,"");
+});
 $(document).on("click","#payments_search_btn",function(){
     post_request_for_search("crypto_payments_grid","","payments_search");
 });

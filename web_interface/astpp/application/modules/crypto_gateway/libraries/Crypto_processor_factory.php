@@ -66,7 +66,7 @@ class Crypto_processor_factory
         'paymento' => array(
             'file'  => 'Paymento_processor.php',
             'class' => 'Paymento_processor',
-            'label' => 'Paymento',
+            'label' => 'Paymento (untested against live -- not for production)',
             'basis' => Crypto_payment_state::BASIS_CHAIN_EVIDENCE,
         ),
         'nowpayments' => array(
@@ -77,10 +77,27 @@ class Crypto_processor_factory
         ),
     );
 
-    /** @return array name => descriptor, for admin display. */
+    /**
+     * Processors an operator may SELECT, for the settings dropdown and the
+     * per-processor table.
+     *
+     * The stub is a TEST double: its create_charge returns an about:blank
+     * "redirect" that dead-ends a real customer's top-up. It must never be
+     * selectable in production, so it is offered only when the harness is active
+     * (the slice tests set crypto_processor directly in SQL and do not rely on
+     * it appearing here). is_known()/create() still accept 'stub' so a
+     * harness-configured webhook keeps working -- this only governs what a human
+     * can pick. Selecting the stub in production was exactly the misconfiguration
+     * that made every "Next" land on about:blank.
+     */
     public static function available()
     {
-        return self::$registry;
+        if (getenv('CRYPTO_GATEWAY_HARNESS') === '1') {
+            return self::$registry;
+        }
+        $out = self::$registry;
+        unset($out['stub']);
+        return $out;
     }
 
     /** @return bool True only for an exact allowlist key. */

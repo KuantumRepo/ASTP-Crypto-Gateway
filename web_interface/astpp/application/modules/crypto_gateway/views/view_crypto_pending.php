@@ -1,7 +1,15 @@
 <? extend('master.php') ?>
 <? startblock('extra_head') ?>
 <script type="text/javascript">
-build_grid("crypto_pending_grid","",<? echo $grid_fields ?>,"");
+// build_grid MUST run inside $(document).ready: this script is emitted in the
+// <head>, and the #crypto_pending_grid <table> lives in the content block
+// (the <body>), which does not exist yet when the head is parsed. Calling
+// build_grid raw here attaches the flexigrid to nothing -- no data request is
+// ever made and the page shows a blank grid. Every core ASTPP grid view wraps
+// it the same way (e.g. accounts/views/view_accounts_list.php).
+$(document).ready(function(){
+    build_grid("crypto_pending_grid","",<? echo $grid_fields ?>,"");
+});
 $(document).on("click","#pending_search_btn",function(){
     post_request_for_search("crypto_pending_grid","","pending_search");
 });

@@ -32,7 +32,7 @@ services:
     volumes:
       - ${ASTPP_REPO_ROOT}/database/astpp-6.0.sql:/docker-entrypoint-initdb.d/01-astpp-6.0.sql:ro
       - ${ASTPP_REPO_ROOT}/database/astpp-6.0.1.sql:/docker-entrypoint-initdb.d/02-astpp-6.0.1.sql:ro
-      - ../../database/crypto_gateway_1.0.2.sql:/docker-entrypoint-initdb.d/03-crypto-gateway.sql:ro
+      - ../../database/crypto_gateway_1.0.3.sql:/docker-entrypoint-initdb.d/03-crypto-gateway.sql:ro
       - ./initdb/04-fixture.sql:/docker-entrypoint-initdb.d/04-fixture.sql:ro
       - ./initdb/05-ready.sql:/docker-entrypoint-initdb.d/05-ready.sql:ro
     healthcheck:
