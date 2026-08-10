@@ -1,5 +1,5 @@
 DELETE FROM `cron_settings` WHERE `name` = 'Crypto Reconcile';
-DELETE FROM `system` WHERE `name` IN ('crypto_processor', 'crypto_webhook_secret', 'crypto_paymento_api_key', 'crypto_nowpayments_api_key', 'crypto_accept_attestation', 'crypto_markup_percent', 'crypto_min_topup', 'crypto_max_topup', 'crypto_sandbox', 'crypto_reconcile_batch', 'crypto_reconcile_secret', 'crypto_quote_lifetime', 'crypto_review_notify');
+DELETE FROM `system` WHERE `name` IN ('crypto_processor', 'crypto_webhook_secret', 'crypto_paymento_api_key', 'crypto_nowpayments_api_key', 'crypto_accept_attestation', 'crypto_markup_percent', 'crypto_min_topup', 'crypto_max_topup', 'crypto_sandbox', 'crypto_reconcile_batch', 'crypto_reconcile_secret', 'crypto_quote_lifetime', 'crypto_review_notify', 'crypto_fee_paid_by_user', 'crypto_unverified_notify_watermark');
 SET @a := (SELECT MAX(id) FROM menu_modules WHERE module_url='crypto_gateway/cryptopay/');
 SET @b := (SELECT MAX(id) FROM menu_modules WHERE module_url='crypto_gateway/pending/');
 SET @c := (SELECT MAX(id) FROM menu_modules WHERE module_url='crypto_gateway/payments/');
@@ -11,6 +11,7 @@ UPDATE userlevels SET module_permissions = TRIM(BOTH ',' FROM REPLACE(CONCAT(','
 DELETE FROM menu_modules WHERE module_url IN ('crypto_gateway/cryptopay/','crypto_gateway/pending/','crypto_gateway/payments/','crypto_gateway/cryptosettings/');
 DELETE FROM roles_and_permission WHERE module_name='crypto_gateway';
 DELETE FROM `default_templates` WHERE `name`='crypto_review_alert';
+DELETE FROM `default_templates` WHERE `name`='crypto_unverified_alert';
 -- DO NOT ADD DROP TABLE STATEMENTS TO THIS FILE.
 --
 -- crypto_credit_ledger, crypto_payment and crypto_webhook_event hold financial

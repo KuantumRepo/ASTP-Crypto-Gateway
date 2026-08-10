@@ -16,7 +16,7 @@ account's `accounts.id`.
 **0.1 Confirm the install registered.**
 ```
 SELECT package_name, version FROM addons WHERE package_name='crypto_gateway';
--- expect: crypto_gateway | 1.0.0
+-- expect: crypto_gateway | 1.0.1
 SELECT COUNT(*) FROM information_schema.tables
   WHERE table_name IN ('crypto_credit_ledger','crypto_payment','crypto_webhook_event');
 -- expect: 3
@@ -46,6 +46,42 @@ SELECT name, IF(name LIKE '%secret%' OR name LIKE '%api_key%', LEFT(value,4), va
 - The confirmation-basis line will WARN that credits may rest on the
   processor's word. That is expected for NOWPayments with attestation on.
 
+**0.3b Settle in kind — configure a payout wallet per coin you accept.**
+NOWPayments settles each payment into whatever payout wallet its dashboard
+has for that coin. A coin with NO configured wallet is auto-converted to your
+base currency at ~0.5% exchange fee PLUS spread — that is how our first live
+payment was paid in BTC and settled in ETH, with the conversion cost coming
+out of our side. There is no API parameter that controls this on the hosted
+invoice flow; it is dashboard configuration and nothing else.
+
+In the NOWPayments dashboard (Store settings → payout wallets): add a wallet
+address for every coin you are willing to accept, or restrict the accepted
+coins to those you have wallets for. Either way, no accepted coin should be
+without a wallet.
+
+**0.3c Know what the customer pays (fees are theirs, not ours).** As of
+1.0.1 every invoice is created with `is_fee_paid_by_user` and
+`is_fixed_rate` (setting: Crypto Fees Paid By Customer, default ON). What
+that means end to end, worked for a EUR 100 top-up with markup 0:
+
+- We quote 100.00 + markup (0) + the random anti-collision offset (0.01–0.99),
+  say **100.42**, and open the invoice for that.
+- The customer pays crypto worth ≈ 100.42 **plus** NOWPayments' service fee
+  (1% in fee-paid-by-user mode, ≈ 1.00) **plus** the deposit network fee
+  (chain-dependent, cents on TRON to several euros on ETH/BTC), plus their
+  own wallet's sending fee.
+- We receive ≈ 100.42 in the coin they paid (no conversion, given 0.3b).
+- The customer's ASTPP balance is credited exactly **100.00** — requested
+  amount, never the quoted amount. The offset (and any markup) is ours.
+- Trade-offs that come with the flags, per NOWPayments' docs: the fixed rate
+  holds for 10 minutes — a customer who lets the invoice sit longer gets an
+  expired payment and must retry — and the service fee the customer bears is
+  1% (it would be 0.5% if we absorbed it).
+
+`crypto_markup_percent` stays 0 unless you deliberately want margin: the
+processor already charges the customer its costs, so markup is NOT needed to
+break even and setting it "to cover fees" double-charges.
+
 **0.4 Register the IPN URL with NOWPayments.** Our webhook is
 `<base_url>/crypto_gateway/cryptowebhook/nowpayments`. For NOWPayments the
 callback URL is sent per invoice by our code, so there is nothing to register in
@@ -57,11 +93,15 @@ curl -i -X POST https://<your-host>/crypto_gateway/cryptowebhook/nowpayments -d 
 -- page means the route or TLS is wrong -- fix before paying.
 ```
 
-**0.5 Enable the reconciler cron.** It is the only recovery path if an IPN is
-lost. Cron Settings → Crypto Reconcile → enable (it ships disabled).
+**0.5 Verify the reconciler cron is ENABLED — it is not optional.** It is
+the recovery path if an IPN is lost AND the thing that emails you when
+deliveries fail signature verification. 1.0.1 ships it enabled and the
+health panel goes CRITICAL if it is off; older installs had it disabled.
 ```
 SELECT name, status FROM cron_settings WHERE name='Crypto Reconcile';
--- status should be 1 (enabled)
+-- status MUST be 1 (enabled)
+SELECT name, status FROM cron_settings WHERE file_path LIKE '%broadcast_email%';
+-- ASTPP's email cron MUST also be 1, or queued alert emails never leave the box
 ```
 
 **0.6 Snapshot the starting balance.**
@@ -224,11 +264,33 @@ SELECT id, received_at, verified, outcome FROM crypto_webhook_event
 
 ### Case B — rows exist but `verified=0`: "something is broken" (auth)
 
-The signature did not match. The IPN secret configured here does not match the
-one NOWPayments is signing with. Re-copy the IPN secret from the NOWPayments
-dashboard into Admin → Configuration → Crypto Gateway. Do NOT guess it — a
-wrong secret rejects every callback silently (by design; a forged one looks the
-same). Nothing will ever credit until it matches.
+The signature did not match. Since 1.0.1 you should ALREADY have an email
+about this — every unverified delivery is digested to the company address
+within one reconcile sweep. Nothing will ever credit until it is resolved.
+Two distinct causes, and the lab script tells them apart:
+
+```
+php <addon>/tests/nowpayments_sig_lab.php --event=<event id>
+```
+
+Run it on the server (it reads the captured body and the configured secret —
+the secret never leaves the box) and read the candidate matrix:
+
+- **No candidate matches** → the configured IPN secret is wrong. Re-copy the
+  IPN secret from the NOWPayments dashboard into Admin → Configuration →
+  Crypto Gateway. Do NOT guess it — a wrong secret rejects every callback
+  with exactly this signature (by design; a forged callback looks the same).
+- **A candidate matches but the event still verified=0** → the adapter's
+  canonicalisation disagrees with what NOWPayments signs — a format change
+  on their side, or the exact bug class that rejected five real IPNs on our
+  first live payment in 2026-08 (their Node signer renders numbers
+  differently from PHP re-encoding; fixed in 1.0.1 by lexeme-preserving
+  canonicalisation). Report the lab output; the fix belongs in
+  `Nowpayments_processor::_canonicalise_raw()`, with the event pinned into
+  probe section D3.
+
+Once fixed, redeliver the IPN from the NOWPayments dashboard (or wait for
+their retry / the reconciler) — the payment credits then.
 
 ### Case C — `outcome='exception'` on any recent event: "something is broken" (us)
 

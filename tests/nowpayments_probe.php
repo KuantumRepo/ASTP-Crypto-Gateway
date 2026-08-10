@@ -246,10 +246,18 @@ $deep    = new Nowpayments_processor(array('secret' => $SECRET, 'sort_mode' => '
 $shallow = new Nowpayments_processor(array('secret' => $SECRET, 'sort_mode' => 'shallow'));
 $both_p  = new Nowpayments_processor(array('secret' => $SECRET, 'sort_mode' => 'both'));
 
-// Hashing the raw bytes -- what Paymento requires -- must NOT authenticate here.
+// A signature over the raw bytes IS accepted. This test used to demand the
+// opposite (raw hashing is Paymento's scheme, and proving the two adapters
+// differed felt rigorous) -- then the live server proved NOWPayments' real
+// signature reproduces over the body exactly as delivered (event 12,
+// 2026-08-10): they send it already sorted, so their "sorted
+// re-serialisation" and the wire bytes coincide. Rejecting the raw form was
+// a strictness with nothing behind it, same species as the uppercase
+// rejection below. An HMAC under the secret over the received bytes forges
+// nothing.
 $raw_sig = strtolower(hash_hmac('sha512', $RAW, $SECRET));
-check('raw-body signature rejected',
-    !empty($both_p->verify_callback($RAW, array('x-nowpayments-sig' => $raw_sig))['ok']), false);
+check('raw-body signature accepted',
+    !empty($both_p->verify_callback($RAW, array('x-nowpayments-sig' => $raw_sig))['ok']), true);
 
 // Reproduce both official canonicalisations independently of the adapter.
 function canon_shallow($arr) { ksort($arr); return json_encode($arr, JSON_UNESCAPED_SLASHES); }
@@ -320,6 +328,172 @@ $no_pid      = json_encode(array('purchase_id' => '999', 'payment_status' => 'fi
 $no_pid_sig  = strtolower(hash_hmac('sha512', canon_deep(json_decode($no_pid, true)), $SECRET));
 check('purchase_id alone is not a reference',
     !empty($both_p->verify_callback($no_pid, array('x-nowpayments-sig' => $no_pid_sig))['ok']), false);
+
+// ---------------------------------------------------------------------------
+echo "\nD2. the live incident: they sign JavaScript's rendering, not PHP's\n";
+
+// 2026-08: the first live payment. Five real IPNs, header found, all five
+// rejected, money in the wallet, nothing credited. The payload carried
+// amounts like 0.00009756 -- and their signer is Node, where JSON.stringify
+// writes 0.00009756, while PHP's json_encode (this probe's own canon_deep
+// above, the old adapter, and NOWPayments' OFFICIAL PHP SAMPLE alike) writes
+// 9.756e-5. Same number, different bytes, different HMAC. The sandbox never
+// caught it because sandbox amounts are never that small.
+//
+// The fixture below is therefore written as a RAW STRING LITERAL in
+// JavaScript's rendering -- building it with json_encode would reintroduce
+// the exact translation the bug lives in. Keys deliberately unsorted, fee
+// nested and internally unsorted, tiny floats, an integer zero, a null, a
+// URL, and non-ASCII text (JSON.stringify escapes none of it; PHP by default
+// escapes all of it).
+$LIVE_RAW =
+    '{"payment_id":6299634128,"invoice_id":7411113649,"payment_status":"finished",'
+    . '"price_amount":5.17,"pay_amount":0.00009756,"actually_paid":0.00009756,'
+    . '"actually_paid_at_fiat":0,"pay_currency":"btc",'
+    . '"order_description":"Top-up — café",'
+    . '"outcome_amount":0.0029912,"outcome_currency":"eth",'
+    . '"ipn_callback_url":"https://gw.example/crypto_gateway/cryptowebhook/nowpayments",'
+    . '"fee":{"serviceFee":0.000031,"currency":"eth","depositFee":0.000218,"withdrawalFee":0.00006},'
+    . '"parent_payment_id":null}';
+
+// What their Node signer hashes: every key sorted at every depth, values
+// byte-identical to the wire. Hand-sorted here, independently of the adapter.
+$LIVE_CANON_DEEP =
+    '{"actually_paid":0.00009756,"actually_paid_at_fiat":0,'
+    . '"fee":{"currency":"eth","depositFee":0.000218,"serviceFee":0.000031,"withdrawalFee":0.00006},'
+    . '"invoice_id":7411113649,'
+    . '"ipn_callback_url":"https://gw.example/crypto_gateway/cryptowebhook/nowpayments",'
+    . '"order_description":"Top-up — café",'
+    . '"outcome_amount":0.0029912,"outcome_currency":"eth","parent_payment_id":null,'
+    . '"pay_amount":0.00009756,"pay_currency":"btc","payment_id":6299634128,'
+    . '"payment_status":"finished","price_amount":5.17}';
+
+// Top level sorted, nested fee left in wire order (the older single-ksort
+// PHP sample's ordering, lexeme-preserved).
+$LIVE_CANON_SHALLOW =
+    '{"actually_paid":0.00009756,"actually_paid_at_fiat":0,'
+    . '"fee":{"serviceFee":0.000031,"currency":"eth","depositFee":0.000218,"withdrawalFee":0.00006},'
+    . '"invoice_id":7411113649,'
+    . '"ipn_callback_url":"https://gw.example/crypto_gateway/cryptowebhook/nowpayments",'
+    . '"order_description":"Top-up — café",'
+    . '"outcome_amount":0.0029912,"outcome_currency":"eth","parent_payment_id":null,'
+    . '"pay_amount":0.00009756,"pay_currency":"btc","payment_id":6299634128,'
+    . '"payment_status":"finished","price_amount":5.17}';
+
+// Guard against a typo in the hand-built forms: same data, different order.
+check('fixture: deep canonical is the same data',
+    json_decode($LIVE_RAW, true) == json_decode($LIVE_CANON_DEEP, true), true);
+check('fixture: shallow canonical is the same data',
+    json_decode($LIVE_RAW, true) == json_decode($LIVE_CANON_SHALLOW, true), true);
+check('fixture: canonicals differ (nested order)',
+    $LIVE_CANON_DEEP !== $LIVE_CANON_SHALLOW, true);
+
+$live_sig_deep    = strtolower(hash_hmac('sha512', $LIVE_CANON_DEEP, $SECRET));
+$live_sig_shallow = strtolower(hash_hmac('sha512', $LIVE_CANON_SHALLOW, $SECRET));
+
+$lv = $both_p->verify_callback($LIVE_RAW, array('x-nowpayments-sig' => $live_sig_deep));
+check('JS-rendered deep signature accepted',    !empty($lv['ok']), true);
+check('  identity is the invoice id',           $lv['processor_ref'], '7411113649');
+check('  payment id is the fetch handle',       $lv['fetch_ref'], '6299634128');
+check('JS-rendered shallow signature accepted',
+    !empty($both_p->verify_callback($LIVE_RAW, array('x-nowpayments-sig' => $live_sig_shallow))['ok']), true);
+check('pinned deep rejects the shallow form',
+    !empty($deep->verify_callback($LIVE_RAW, array('x-nowpayments-sig' => $live_sig_shallow))['ok']), false);
+
+// The old adapter's own arithmetic -- decode, sort, json_encode -- must now
+// be REJECTED on this payload. This is the regression trap: if someone
+// "simplifies" the canonicaliser back to re-encoding, these two flip.
+$php_deep_form = canon_deep(json_decode($LIVE_RAW, true));
+check('php re-encoding really does change the bytes', $php_deep_form !== $LIVE_CANON_DEEP, true);
+check('  (scientific notation is the difference)', strpos($php_deep_form, 'e-') !== false, true);
+$old_sig = strtolower(hash_hmac('sha512', $php_deep_form, $SECRET));
+check('the OLD adapter\'s signature is rejected',
+    !empty($both_p->verify_callback($LIVE_RAW, array('x-nowpayments-sig' => $old_sig))['ok']), false);
+
+// Their dashboard has a payload-format setting: "Classic" (numbers as JSON
+// numbers, above) vs "All-Strings" (every value quoted). Verification must
+// hold under BOTH -- an operator flipping that toggle must not be able to
+// break the gateway. Lexeme preservation makes the two cases identical work.
+$AS_RAW =
+    '{"payment_id":"6299634128","invoice_id":"7411113649","payment_status":"finished",'
+    . '"price_amount":"5.17","actually_paid":"0.00009756",'
+    . '"fee":{"serviceFee":"0.000031","currency":"eth"},"parent_payment_id":null}';
+$AS_CANON =
+    '{"actually_paid":"0.00009756","fee":{"currency":"eth","serviceFee":"0.000031"},'
+    . '"invoice_id":"7411113649","parent_payment_id":null,"payment_id":"6299634128",'
+    . '"payment_status":"finished","price_amount":"5.17"}';
+check('all-strings fixture: same data', json_decode($AS_RAW, true) == json_decode($AS_CANON, true), true);
+$as_sig = strtolower(hash_hmac('sha512', $AS_CANON, $SECRET));
+$as = $both_p->verify_callback($AS_RAW, array('x-nowpayments-sig' => $as_sig));
+check('All-Strings payload verifies', !empty($as['ok']), true);
+check('  invoice id still the identity', $as['processor_ref'], '7411113649');
+
+// A body that is not strict JSON must fail closed, not fatal.
+check('malformed body rejected cleanly',
+    !empty($both_p->verify_callback('{"a":1,}', array('x-nowpayments-sig' => str_repeat('a', 128)))['ok']), false);
+
+// ---------------------------------------------------------------------------
+echo "\nD3. the real captured deliveries, pinned\n";
+
+// The permanent record of the incident. Both bodies are byte-exact exports
+// from the production crypto_webhook_event table (tests/nowpayments_sig_lab.php),
+// same payment, two deliveries:
+//
+//   event 9  -- the ORIGINAL delivery, "Classic" dashboard format (numbers
+//               bare). Never verified live: the stored IPN secret was stale.
+//               Pinned for its SHAPE: real wire bytes, tiny floats.
+//   event 12 -- the REDELIVERY after the secret was corrected and the
+//               dashboard switched to "All-Strings" (fee values quoted).
+//               THE LAB-PROVEN ONE: with the correct secret, NOWPayments'
+//               own signature (79f69374...) reproduced over these exact
+//               bytes -- and over the lexeme-deep and lexeme-shallow
+//               canonical forms, which are IDENTICAL to the raw bytes
+//               because NOWPayments delivers the body already key-sorted.
+//               PHP re-encoding produced a different form and the wrong MAC.
+//
+// The pinned sha256 equals the raw body's sha256 in both cases: the
+// canonicaliser must be an IDENTITY on an already-sorted compact body.
+// That property is exactly what verified the live payment, so it is pinned
+// forever, per format.
+$PINNED = array(
+    'event 9 (classic)'      => array('nowpayments_event9_raw.b64',
+        'd7538df08a744483153c87ab717d4bd9de28235761d6e2f909f26398c17f752f'),
+    'event 12 (all-strings)' => array('nowpayments_event12_raw.b64',
+        '9f0efbba7d89c9a444ac53361cc32b37a7e805cdbdfc555a2d158905ee4ffe49'),
+);
+
+$rm = new ReflectionMethod('Nowpayments_processor', '_canonicalise_raw');
+$rm->setAccessible(true);
+$pin_p = new Nowpayments_processor(array('secret' => 'pin-secret'));
+
+foreach ($PINNED as $label => $spec) {
+    list($file, $want_sha) = $spec;
+    $path = __DIR__ . '/fixtures/' . $file;
+    $body = is_readable($path)
+        ? base64_decode(preg_replace('/\s+/', '', file_get_contents($path)), true)
+        : false;
+    check("$label: fixture decodes", $body !== false && $body !== '', true);
+    if ($body === false || $body === '') {
+        continue;
+    }
+    check("$label: raw bytes intact", hash('sha256', $body), $want_sha);
+    foreach (array('deep' => true, 'shallow' => false) as $mode => $deep) {
+        $canon = $rm->invoke($pin_p, $body, $deep);
+        check("$label: lexeme-$mode is the identity", hash('sha256', (string) $canon), $want_sha);
+    }
+    // And the regression trap on the real bytes: PHP re-encoding must NOT be.
+    check("$label: php re-encode differs (the live bug)",
+        hash('sha256', canon_deep(json_decode($body, true))) !== $want_sha, true);
+
+    // End to end: a signature over the raw bytes -- what the live server
+    // proved NOWPayments sends -- authenticates, and the invoice id is the
+    // identity.
+    $sig = strtolower(hash_hmac('sha512', $body, 'pin-secret'));
+    $v   = $pin_p->verify_callback($body, array('x-nowpayments-sig' => $sig));
+    check("$label: verifies end to end", !empty($v['ok']), true);
+    check("$label: invoice id is the identity", $v['processor_ref'], '5185113803');
+    check("$label: payment id is the fetch handle", $v['fetch_ref'], '5621632605');
+}
 
 // ---------------------------------------------------------------------------
 echo "\nE. status mapping, and the mempool line\n";
@@ -470,6 +644,50 @@ check('redirect url', $out['redirect_url'], 'https://nowpayments.io/payment/?iid
 $out2 = $mk(false)->create_charge($req);
 check('live base url', strpos($sent['url'], 'https://api.nowpayments.io/v1') === 0, true);
 check('live NEVER sends case', isset($sent['body']['case']) ? 'sent' : 'absent', 'absent');
+
+// ---------------------------------------------------------------------------
+echo "\nF2. fee bearer: the customer pays NOWPayments' costs, not us\n";
+
+// The first live payment had depositFee + serviceFee + withdrawalFee all
+// deducted from OUR outcome_amount. is_fee_paid_by_user shifts them to the
+// payer; their docs require fixed-rate mode alongside it, so the two flags
+// must always travel together -- one without the other is a bug.
+$sent = null;
+$fee_on = new Nowpayments_processor(array(
+    'secret' => 'x', 'api_key' => 'k', 'fee_paid_by_user' => true,
+    'transport' => function ($method, $url, $json, $key) use (&$sent) {
+        $sent = array('url' => $url, 'body' => json_decode($json, true));
+        return json_encode(array('id' => '77', 'invoice_url' => 'https://nowpayments.io/payment/?iid=77'));
+    },
+));
+$fee_on->create_charge($req);
+check('is_fee_paid_by_user sent',  isset($sent['body']['is_fee_paid_by_user']) && $sent['body']['is_fee_paid_by_user'] === true, true);
+check('is_fixed_rate rides along', isset($sent['body']['is_fixed_rate']) && $sent['body']['is_fixed_rate'] === true, true);
+
+// Off means genuinely absent, not false: NOWPayments treats presence as
+// intent, and the payload should not grow vestigial keys.
+$sent2 = null;
+$fee_off = new Nowpayments_processor(array(
+    'secret' => 'x', 'api_key' => 'k',
+    'transport' => function ($method, $url, $json, $key) use (&$sent2) {
+        $sent2 = array('body' => json_decode($json, true));
+        return json_encode(array('id' => '78', 'invoice_url' => 'https://nowpayments.io/payment/?iid=78'));
+    },
+));
+$fee_off->create_charge($req);
+check('disabled: no is_fee_paid_by_user key', isset($sent2['body']['is_fee_paid_by_user']) ? 'sent' : 'absent', 'absent');
+check('disabled: no is_fixed_rate key',       isset($sent2['body']['is_fixed_rate']) ? 'sent' : 'absent', 'absent');
+
+// The factory owns the default, and the default is ON -- including when the
+// setting row does not exist yet (pre-1.0.1 database). Absorbing fees must be
+// an explicit choice ('0'), never the accident of a missed upgrade step.
+$base = array('crypto_webhook_secret' => 's', 'crypto_nowpayments_api_key' => 'k');
+check('factory: absent row means fees on customer',
+    private_field(Crypto_processor_factory::create('nowpayments', $base), 'fee_paid_by_user'), true);
+check('factory: "1" means fees on customer',
+    private_field(Crypto_processor_factory::create('nowpayments', $base + array('crypto_fee_paid_by_user' => '1')), 'fee_paid_by_user'), true);
+check('factory: "0" is the only way to absorb fees',
+    private_field(Crypto_processor_factory::create('nowpayments', $base + array('crypto_fee_paid_by_user' => '0')), 'fee_paid_by_user'), false);
 
 // ---------------------------------------------------------------------------
 echo "\n";

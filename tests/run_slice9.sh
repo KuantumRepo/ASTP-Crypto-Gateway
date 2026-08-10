@@ -21,6 +21,7 @@ APP="${1:-/var/www/html/astpp}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ADDON="$APP/addons/Community/crypto_gateway"
 INSTALL_SQL="$ADDON/database/crypto_gateway_1.0.0.sql"
+DELTA_SQL="$ADDON/database/crypto_gateway_1.0.1.sql"
 UNINSTALL_SQL="$ADDON/database/uninstall.sql"
 
 ACCOUNT=9001
@@ -45,15 +46,24 @@ echo "A. the package is shaped the way the installer expects"
 check "module.xml present"        "$([ -f "$ADDON/module.xml" ] && echo yes || echo no)" "yes"
 check "tech_name matches folder"  "$(grep -oE '<tech_name>[^<]+' "$ADDON/module.xml" | sed 's/<tech_name>//')" "crypto_gateway"
 check "status is production"      "$(grep -oE '<status>[^<]+' "$ADDON/module.xml" | sed 's/<status>//')" "production"
-check "version single-digit parts" "$(grep -oE '<version>[^<]+' "$ADDON/module.xml" | sed 's/<version>//')" "1.0.0"
-check "install SQL named for the version" \
+check "version single-digit parts" "$(grep -oE '<version>[^<]+' "$ADDON/module.xml" | sed 's/<version>//')" "1.0.1"
+check "base install SQL present (walker imports it first)" \
     "$([ -f "$INSTALL_SQL" ] && echo yes || echo no)" "yes"
+check "delta SQL named for the module.xml version" \
+    "$([ -f "$DELTA_SQL" ] && echo yes || echo no)" "yes"
 check "payload lives under web_interface/astpp" \
     "$([ -d "$ADDON/web_interface/astpp/application/modules/crypto_gateway" ] && echo yes || echo no)" "yes"
 # The installer array_pop()s the fragment after the last ; -- the file must end
 # with ; then a newline, or the last statement is silently dropped.
 check "install SQL ends with a terminated statement" \
     "$([ "$(tail -c 8 "$INSTALL_SQL" | tr -d '[:space:]' | tail -c 1)" = ';' ] && echo yes || echo no)" "yes"
+check "delta SQL ends with a terminated statement" \
+    "$([ "$(tail -c 8 "$DELTA_SQL" | tr -d '[:space:]' | tail -c 1)" = ';' ] && echo yes || echo no)" "yes"
+# No semicolons hiding inside string literals: the installer splits on the raw
+# character, so one inside a comment column would shear a statement in half.
+# Statement count by naive split must equal the line count of statements.
+check "delta SQL splits into exactly its statements" \
+    "$(awk 'BEGIN{RS=";"} END{print NR-1}' "$DELTA_SQL")" "$(grep -c ';[[:space:]]*$' "$DELTA_SQL")"
 # uninstall must DROP NOTHING -- financial records survive.
 check "uninstall.sql contains no DROP" \
     "$(grep -vE '^[[:space:]]*--' "$UNINSTALL_SQL" | grep -ciE 'drop[[:space:]]+(table|database)')" "0"
@@ -75,6 +85,18 @@ OUT2=$(run_sql "$INSTALL_SQL" install)
 check "re-running install: no error" "$(echo "$OUT2" | grep -c '^ran=')" "1"
 check "  no duplicate menu rows"     "$(sq "SELECT COUNT(*) FROM menu_modules WHERE module_name='crypto_gateway'")" "4"
 check "  no duplicate settings"      "$(sq "SELECT COUNT(*) FROM \`system\` WHERE name='crypto_processor'")" "1"
+
+# The 1.0.1 delta, through the same split logic, twice (the walker imports it
+# on fresh installs AND upgrades, and idempotence is the reinstall guarantee).
+OUT3=$(run_sql "$DELTA_SQL" install)
+check "delta ran without error"      "$(echo "$OUT3" | grep -c '^ran=')" "1"
+check "  fee-bearer setting present, ON" "$(sq "SELECT value FROM \`system\` WHERE name='crypto_fee_paid_by_user'")" "1"
+check "  unverified template present" "$(sq "SELECT COUNT(*) FROM default_templates WHERE name='crypto_unverified_alert'")" "1"
+check "  reconcile cron enabled"     "$(sq "SELECT status FROM cron_settings WHERE name='Crypto Reconcile'")" "1"
+OUT4=$(run_sql "$DELTA_SQL" install)
+check "re-running delta: no error"   "$(echo "$OUT4" | grep -c '^ran=')" "1"
+check "  no duplicate fee setting"   "$(sq "SELECT COUNT(*) FROM \`system\` WHERE name='crypto_fee_paid_by_user'")" "1"
+check "  no duplicate template"      "$(sq "SELECT COUNT(*) FROM default_templates WHERE name='crypto_unverified_alert'")" "1"
 
 # ---------------------------------------------------------------------------
 echo
@@ -114,8 +136,10 @@ check "ledger row survived uninstall"         "$(sq "SELECT COUNT(*) FROM crypto
 check "payment_transaction survived uninstall" "$(sq "SELECT COUNT(*) FROM payment_transaction WHERE transaction_id='$REF'")" "1"
 check "crypto_payment table survived"          "$(sq "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='astpp' AND table_name='crypto_payment'")" "1"
 check "balance unchanged by uninstall"         "$(sq "SELECT balance FROM accounts WHERE id=$ACCOUNT")" "112.50000"
-# The removable things ARE removed.
+# The removable things ARE removed -- including everything 1.0.1 added.
 check "settings removed by uninstall"          "$(sq "SELECT COUNT(*) FROM \`system\` WHERE name IN ('crypto_processor','crypto_webhook_secret')")" "0"
+check "1.0.1 settings removed by uninstall"    "$(sq "SELECT COUNT(*) FROM \`system\` WHERE name IN ('crypto_fee_paid_by_user','crypto_unverified_notify_watermark')")" "0"
+check "1.0.1 template removed by uninstall"    "$(sq "SELECT COUNT(*) FROM default_templates WHERE name='crypto_unverified_alert'")" "0"
 check "menu rows removed by uninstall"         "$(sq "SELECT COUNT(*) FROM menu_modules WHERE module_name='crypto_gateway'")" "0"
 check "cron row removed by uninstall"          "$(sq "SELECT COUNT(*) FROM cron_settings WHERE name='Crypto Reconcile'")" "0"
 check "userlevel refs cleaned (no orphaned ids remain)" \
@@ -127,6 +151,8 @@ echo "D. reinstall over surviving data: no error, no double credit"
 
 OUT=$(run_sql "$INSTALL_SQL" install)
 check "reinstall ran without error"   "$(echo "$OUT" | grep -c '^ran=')" "1"
+OUT=$(run_sql "$DELTA_SQL" install)
+check "delta re-applied without error" "$(echo "$OUT" | grep -c '^ran=')" "1"
 # The pre-existing ledger row is untouched -- CREATE TABLE IF NOT EXISTS never
 # clears data, and there is no INSERT into the financial tables.
 check "still exactly one ledger row"  "$(sq "SELECT COUNT(*) FROM crypto_credit_ledger WHERE processor_ref='$REF'")" "1"

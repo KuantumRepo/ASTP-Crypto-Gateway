@@ -112,7 +112,8 @@ class Cryptoreconcile extends MX_Controller
             return;
         }
 
-        $notified = 0;
+        $notified   = 0;
+        $unverified = 0;
         try {
             $counts['expired'] = $this->_expire_stale_quotes($settings);
             $this->_sweep($settings, $counts);
@@ -121,13 +122,23 @@ class Cryptoreconcile extends MX_Controller
             // inside the lock so two sweeps cannot both email the same batch.
             // Never one email per row.
             $notified = $this->crypto_notify->notify_pending_reviews();
+
+            // Same cadence for deliveries that failed signature verification.
+            // These have no payment row to flag (an unverified body is never
+            // parsed into anything), so they get their own digest, keyed on
+            // the event log. This alert is WHY the reconcile cron now ships
+            // enabled: five real IPNs failed verification on the first live
+            // payment and nothing said a word until a human went looking.
+            $unverified = $this->crypto_notify->notify_unverified_events();
         } catch (Exception $e) {
             log_message('error', 'crypto_gateway: reconcile aborted: ' . $e->getMessage());
         } finally {
             $this->db->query('SELECT RELEASE_LOCK(?)', array(self::LOCK_NAME));
         }
 
-        $this->_emit('busy=0 notified=' . $notified . ' expired=' . $counts['expired']
+        $this->_emit('busy=0 notified=' . $notified
+            . ' unverified_alerted=' . $unverified
+            . ' expired=' . $counts['expired']
             . ' attempted=' . $counts['attempted']
             . ' credited=' . $counts['credited']
             . ' already=' . $counts['already']

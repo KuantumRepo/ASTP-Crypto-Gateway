@@ -78,6 +78,9 @@ class Nowpayments_processor implements Crypto_processor
     /** @var callable|null Injected transport, for tests. NULL means real cURL. */
     private $transport;
 
+    /** @var bool Shift NOWPayments' fees onto the payer. See create_charge(). */
+    private $fee_paid_by_user;
+
     /**
      * @var string 'deep'|'shallow' -- how nested objects are ordered before
      *             hashing. See _canonicalise().
@@ -100,10 +103,15 @@ class Nowpayments_processor implements Crypto_processor
         // therefore different signatures. Rather than guess which their server
         // actually uses, both are tried on verification; see verify_callback().
         // This field only fixes the order for tests that want to pin one.
+        //
+        // (How each ordering is BUILT is a separate matter with its own live
+        // failure behind it -- see _canonicalise_raw().)
         $this->sort_mode = isset($params['sort_mode']) ? (string) $params['sort_mode'] : 'both';
 
         $this->transport = isset($params['transport']) && is_callable($params['transport'])
             ? $params['transport'] : null;
+
+        $this->fee_paid_by_user = !empty($params['fee_paid_by_user']);
     }
 
     // ------------------------------------------------------------------
@@ -127,6 +135,28 @@ class Nowpayments_processor implements Crypto_processor
 
         // The customer picks a coin at NOWPayments' hosted invoice, so no
         // pay_currency is sent. capabilities() reports that honestly.
+
+        // Fee bearer. On the first live payment (2026-08) NOWPayments took
+        // three fees out of OUR side of a 5.17 EUR top-up -- depositFee,
+        // serviceFee and withdrawalFee, all deducted from outcome_amount --
+        // because the default is merchant-pays. Policy is that the customer
+        // bears every processor cost, and their invoice API has an explicit
+        // switch for it: is_fee_paid_by_user. Their docs tie it to fixed-rate
+        // mode ("required for fixed-rate exchanges with all fees paid by
+        // users"), so both flags travel together. The documented trade-offs,
+        // accepted deliberately: the customer-borne service fee is 1% instead
+        // of the 0.5% we would otherwise absorb, and the exchange rate is
+        // frozen for only 10 minutes, after which an unpaid payment expires
+        // and the customer must retry.
+        //
+        // What this does NOT fix: settlement-currency conversion. That is
+        // controlled by which payout wallets exist in the NOWPayments
+        // dashboard, not by any API parameter on this endpoint -- see
+        // FIRST_LIVE_TOPUP.md ("Settle in kind").
+        if ($this->fee_paid_by_user) {
+            $payload['is_fixed_rate']       = true;
+            $payload['is_fee_paid_by_user'] = true;
+        }
 
         // NO `case` HERE. The sandbox rejects it on this endpoint outright:
         //
@@ -176,9 +206,11 @@ class Nowpayments_processor implements Crypto_processor
      * Authenticate a callback.
      *
      * NOWPayments does NOT sign the bytes it sent. It signs a re-serialisation:
-     * the JSON object with its keys sorted, re-encoded. So the raw body has to
-     * be decoded and rebuilt before hashing -- the exact opposite of Paymento,
-     * where touching the body before verifying would be the bug.
+     * the JSON object with its keys sorted, re-emitted. So the raw body has to
+     * be restructured before hashing -- the exact opposite of Paymento, where
+     * touching the body before verifying would be the bug. How it is
+     * restructured matters down to the byte; see _canonicalise_raw() for the
+     * live failure that rule is written in.
      *
      * That is why this interface hands the adapter the raw bytes and nothing
      * else. Canonicalisation is a per-processor rule, not a framework one.
@@ -204,14 +236,34 @@ class Nowpayments_processor implements Crypto_processor
             return $fail;
         }
 
-        // Both orderings are computed whatever happens, so that a missing
-        // signature costs the same as a wrong one.
-        $candidates = array();
+        // Every candidate is computed whatever happens, so that a missing
+        // signature costs the same as a wrong one. A canonical form of null
+        // means the body did not parse as strict JSON; that candidate is
+        // skipped and verification fails closed on the comparison below.
+        //
+        // The RAW bytes are always a candidate. Proven on the live server
+        // (crypto_webhook_event id 12, 2026-08-10): with the correct secret,
+        // their signature reproduces over the body exactly as delivered --
+        // NOWPayments sends it already key-sorted, so their documented
+        // "sorted re-serialisation" and the wire bytes are the same string.
+        // The sorted candidates below cover the day a delivery arrives
+        // UNSORTED while the signature still follows their documented
+        // scheme; the raw candidate covers the reverse. Accepting the raw
+        // form costs nothing: an HMAC under the same secret over the exact
+        // bytes received is the strongest authentication available, not a
+        // weaker one.
+        $candidates = array($this->_sign($raw_body));
         if ($this->sort_mode === 'deep' || $this->sort_mode === 'both') {
-            $candidates[] = $this->_sign($this->_canonicalise($body, true));
+            $canonical = $this->_canonicalise_raw($raw_body, true);
+            if ($canonical !== null) {
+                $candidates[] = $this->_sign($canonical);
+            }
         }
         if ($this->sort_mode === 'shallow' || $this->sort_mode === 'both') {
-            $candidates[] = $this->_sign($this->_canonicalise($body, false));
+            $canonical = $this->_canonicalise_raw($raw_body, false);
+            if ($canonical !== null) {
+                $candidates[] = $this->_sign($canonical);
+            }
         }
 
         // Lowercased before comparing. NOWPayments emits lowercase hex, but hex
@@ -397,47 +449,251 @@ class Nowpayments_processor implements Crypto_processor
     }
 
     /**
-     * Rebuild the payload the way NOWPayments hashes it.
+     * Rebuild the payload the way NOWPayments hashes it: keys sorted, emitted
+     * in JSON.stringify format (no whitespace) -- WITHOUT ever re-encoding a
+     * value.
      *
-     * @param bool $deep TRUE sorts nested objects too (their Node sample),
-     *                   FALSE sorts only the top level (their PHP sample).
+     * Why not json_decode + ksort + json_encode, which is what their own PHP
+     * sample does and what this adapter did until it rejected five real IPNs
+     * on the first live payment (crypto_webhook_event id 9): their signature
+     * is computed by their Node stack, and PHP does not render numbers the
+     * way JavaScript does. The live payload carried actually_paid=0.00009756;
+     * JSON.stringify writes 0.00009756, PHP's json_encode writes 9.756e-5.
+     * Different bytes, different HMAC, verification dead -- and the sandbox
+     * never showed it because sandbox amounts are never that small. PHP also
+     * escapes non-ASCII by default where JavaScript does not; same class of
+     * divergence, one flag away from firing.
+     *
+     * So values are never decoded at all. The raw body is tokenised, every
+     * scalar (number, string, true/false/null) is kept as its exact source
+     * byte span, and only the STRUCTURE is rebuilt: object keys sorted,
+     * separators tightened to JSON.stringify's `,` and `:`. The signer and
+     * the body serialiser are the same JSON.stringify on their side, so the
+     * bytes they sent ARE the rendering they hashed -- reordering them cannot
+     * miss. This also makes verification indifferent to their dashboard's
+     * payload-format toggle (Classic numbers vs All-Strings): quoted or bare,
+     * the lexeme is preserved.
+     *
+     * @param string $raw  The raw request body, byte-exact.
+     * @param bool   $deep TRUE sorts nested objects too (their Node sample),
+     *                     FALSE sorts only the top level (their older PHP
+     *                     sample's single ksort).
+     * @return string|null Canonical JSON, or null if $raw is not strict JSON.
      */
-    private function _canonicalise($value, $deep)
+    private function _canonicalise_raw($raw, $deep)
     {
-        if (!is_array($value)) {
-            return json_encode($value);
+        $raw = (string) $raw;
+        $i   = 0;
+        $node = $this->_lex_value($raw, $i);
+        if ($node === null) {
+            return null;
         }
-
-        $sorted = $this->_sort_recursive($value, $deep, 0);
-
-        // Unescaped slashes: PHP escapes "/" by default and JavaScript's
-        // JSON.stringify does not, so a payload containing a URL would hash
-        // differently between their two samples for a reason that has nothing
-        // to do with key order.
-        return json_encode($sorted, JSON_UNESCAPED_SLASHES);
+        $this->_lex_ws($raw, $i);
+        if ($i !== strlen($raw)) {
+            return null; // trailing bytes after the document
+        }
+        return $this->_lex_emit($node, $deep, 0);
     }
 
-    private function _sort_recursive($value, $deep, $depth)
+    /**
+     * Parse one JSON value starting at $i, advancing $i past it.
+     *
+     * Returns a node -- array('t' => 'obj', 'members' => [[$decoded_key,
+     * $raw_key, $child], ...]) | array('t' => 'arr', 'items' => [...]) |
+     * array('t' => 'lex', 'raw' => $exact_source_bytes) -- or null on any
+     * syntax error. Scalars are never decoded; 'raw' is the untouched span.
+     */
+    private function _lex_value($s, &$i)
     {
-        if (!is_array($value)) {
-            return $value;
+        $this->_lex_ws($s, $i);
+        if ($i >= strlen($s)) {
+            return null;
         }
 
-        // A list must keep its order: sorting it would change the data, not
-        // just its presentation.
-        $is_list = array_keys($value) === range(0, count($value) - 1);
+        $c = $s[$i];
 
-        if (!$is_list && ($depth === 0 || $deep)) {
-            ksort($value);
+        if ($c === '{') {
+            return $this->_lex_object($s, $i);
         }
-
-        if ($deep) {
-            foreach ($value as $k => $v) {
-                $value[$k] = $this->_sort_recursive($v, true, $depth + 1);
+        if ($c === '[') {
+            return $this->_lex_array($s, $i);
+        }
+        if ($c === '"') {
+            $raw = $this->_lex_string($s, $i);
+            return $raw === null ? null : array('t' => 'lex', 'raw' => $raw);
+        }
+        if ($c === '-' || ($c >= '0' && $c <= '9')) {
+            // JSON number grammar, anchored at the current offset.
+            if (!preg_match('/-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/A', $s, $m, 0, $i)) {
+                return null;
+            }
+            $i += strlen($m[0]);
+            return array('t' => 'lex', 'raw' => $m[0]);
+        }
+        foreach (array('true', 'false', 'null') as $lit) {
+            if (substr($s, $i, strlen($lit)) === $lit) {
+                $i += strlen($lit);
+                return array('t' => 'lex', 'raw' => $lit);
             }
         }
+        return null;
+    }
 
-        return $value;
+    /**
+     * @return string|null The raw string token INCLUDING both quotes.
+     */
+    private function _lex_string($s, &$i)
+    {
+        $start = $i;
+        $len   = strlen($s);
+        $i++; // opening quote
+        while ($i < $len) {
+            $c = $s[$i];
+            if ($c === '\\') {
+                $i += 2; // escape: skip the escaped character blindly
+                continue;
+            }
+            if ($c === '"') {
+                $i++;
+                return substr($s, $start, $i - $start);
+            }
+            $i++;
+        }
+        return null; // unterminated
+    }
+
+    private function _lex_object($s, &$i)
+    {
+        $i++; // '{'
+        $members = array();
+        $this->_lex_ws($s, $i);
+        if ($i < strlen($s) && $s[$i] === '}') {
+            $i++;
+            return array('t' => 'obj', 'members' => $members);
+        }
+        // Duplicate keys collapse the way JSON.parse collapses them: the
+        // first occurrence keeps its position, the last value wins.
+        $seen = array();
+        while (true) {
+            $this->_lex_ws($s, $i);
+            if ($i >= strlen($s) || $s[$i] !== '"') {
+                return null;
+            }
+            $raw_key = $this->_lex_string($s, $i);
+            if ($raw_key === null) {
+                return null;
+            }
+            $decoded_key = json_decode($raw_key, true);
+            if (!is_string($decoded_key)) {
+                return null;
+            }
+            $this->_lex_ws($s, $i);
+            if ($i >= strlen($s) || $s[$i] !== ':') {
+                return null;
+            }
+            $i++;
+            $child = $this->_lex_value($s, $i);
+            if ($child === null) {
+                return null;
+            }
+            if (isset($seen[$decoded_key])) {
+                $members[$seen[$decoded_key]] = array($decoded_key, $raw_key, $child);
+            } else {
+                $seen[$decoded_key] = count($members);
+                $members[] = array($decoded_key, $raw_key, $child);
+            }
+            $this->_lex_ws($s, $i);
+            if ($i >= strlen($s)) {
+                return null;
+            }
+            if ($s[$i] === ',') {
+                $i++;
+                continue;
+            }
+            if ($s[$i] === '}') {
+                $i++;
+                return array('t' => 'obj', 'members' => $members);
+            }
+            return null;
+        }
+    }
+
+    private function _lex_array($s, &$i)
+    {
+        $i++; // '['
+        $items = array();
+        $this->_lex_ws($s, $i);
+        if ($i < strlen($s) && $s[$i] === ']') {
+            $i++;
+            return array('t' => 'arr', 'items' => $items);
+        }
+        while (true) {
+            $child = $this->_lex_value($s, $i);
+            if ($child === null) {
+                return null;
+            }
+            $items[] = $child;
+            $this->_lex_ws($s, $i);
+            if ($i >= strlen($s)) {
+                return null;
+            }
+            if ($s[$i] === ',') {
+                $i++;
+                continue;
+            }
+            if ($s[$i] === ']') {
+                $i++;
+                return array('t' => 'arr', 'items' => $items);
+            }
+            return null;
+        }
+    }
+
+    private function _lex_ws($s, &$i)
+    {
+        $len = strlen($s);
+        while ($i < $len && ($s[$i] === ' ' || $s[$i] === "\t" || $s[$i] === "\n" || $s[$i] === "\r")) {
+            $i++;
+        }
+    }
+
+    /**
+     * Emit a parsed node in JSON.stringify format: no whitespace, scalars as
+     * their original bytes, object keys sorted by their decoded value (byte
+     * order -- identical to Object.keys().sort() for these ASCII keys).
+     * A list keeps its order: sorting it would change the data, not just its
+     * presentation.
+     */
+    private function _lex_emit($node, $deep, $depth)
+    {
+        if ($node['t'] === 'lex') {
+            return $node['raw'];
+        }
+
+        if ($node['t'] === 'arr') {
+            $parts = array();
+            foreach ($node['items'] as $item) {
+                $parts[] = $this->_lex_emit($item, $deep, $depth + 1);
+            }
+            return '[' . implode(',', $parts) . ']';
+        }
+
+        $members = $node['members'];
+        if ($depth === 0 || $deep) {
+            // Keys are unique after duplicate collapse, so instability of
+            // usort cannot reorder equals.
+            usort($members, array($this, '_lex_key_cmp'));
+        }
+        $parts = array();
+        foreach ($members as $m) {
+            $parts[] = $m[1] . ':' . $this->_lex_emit($m[2], $deep, $depth + 1);
+        }
+        return '{' . implode(',', $parts) . '}';
+    }
+
+    private function _lex_key_cmp($a, $b)
+    {
+        return strcmp($a[0], $b[0]);
     }
 
     // ------------------------------------------------------------------

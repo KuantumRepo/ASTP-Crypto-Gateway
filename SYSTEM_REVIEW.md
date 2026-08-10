@@ -101,12 +101,22 @@ Honest list.
 - **NOWPayments reconciler can't recover a never-delivered first callback.**
   It holds only the invoice id; their fetch endpoint keys on the payment id,
   which does not exist until a coin is chosen. The fetch 404s (bounded error
-  path) and recovery waits for an IPN. Full recovery needs a lookup via their
-  list-by-invoiceId endpoint. **Not built.** (DECISIONS 22.)
-- **Deep-vs-shallow canonicalisation is moot, not settled.** The one real
-  NOWPayments delivery arrived already deep-sorted, so both encodings matched.
-  A future unsorted delivery is the only thing that would discriminate them.
-  `sort_mode=both` is correct until then. (DECISIONS 18.)
+  path) and recovery waits for an IPN. Full recovery needs their
+  list-by-invoiceId endpoint, which requires dashboard email/password (JWT) in
+  the database — **deliberately deferred** (DECISIONS 35). Since 1.0.1 the
+  failure mode is no longer silent: unverified deliveries email a digest
+  within one reconcile sweep, and a totally-lost delivery is recoverable by
+  hand via dashboard IPN redelivery (FIRST_LIVE_TOPUP.md).
+- **Canonicalisation assumption FAILED in production, 2026-08.** Not the
+  deep-vs-shallow order — the scalar rendering. Both official samples
+  re-encode the payload, and PHP renders tiny floats in scientific notation
+  where their Node signer does not; five real IPNs rejected, nothing
+  credited, nothing alerted. Fixed in 1.0.1 by lexeme-preserving
+  canonicalisation (values keep their wire bytes, only key order is rebuilt),
+  proven against the captured event by tests/nowpayments_sig_lab.php and
+  pinned in probe sections D2/D3. (DECISIONS 32.) Deep-vs-shallow itself is
+  still discriminated only by an unsorted live delivery; the lab run on the
+  real event settles it.
 - **Paymento is untested against a live endpoint.** No sandbox host exists.
   Every Paymento assertion is offline against canned payloads. The four
   documented gaps (status 6, `Revert`'s number, the header name, the speed
@@ -127,9 +137,11 @@ Honest list.
   default, but if an operator turns it on for NOWPayments, credits rest on
   NOWPayments' honesty with no on-chain check we can make. Recorded on every
   such credit so they are identifiable if trust breaks. (DECISIONS 11.)
-- **The admin review queue has no bulk actions and no email/alert.** A flagged
-  row is visible but nobody is *notified*. An operator must open the page.
-  Slice 6 scoped notification out; worth revisiting.
+- **The admin review queue has no bulk actions.** Notification exists:
+  `Crypto_notify` emails a digest for flagged rows, and since 1.0.1 also for
+  unverified webhook deliveries — both ride the reconcile cron (now shipped
+  enabled) and ASTPP's broadcast-email cron, and the health panel goes
+  CRITICAL if either is off. Bulk review actions remain unbuilt.
 - **Log-only detections need a watcher.** Webhook exceptions and
   headers-already-sent go to the error log, not a screen. Correct for
   operational signals, but they assume log monitoring.

@@ -110,7 +110,10 @@ LOGIN=$(inphp "
 ")
 check "admin session established" "$LOGIN" "200"
 
-# Click Install: the real installer copies files and runs the SQL.
+# Click Install: the real installer copies files and runs the SQL. Installed
+# AS 1.0.0 first, deliberately -- that is the exact state of the live server
+# before this release, and it lets the UPGRADE walker be exercised for real
+# below instead of trusted on inspection.
 INSTALL_OUT=$(inphp "
   J=/tmp/admin.jar
   curl -sS -b \$J 'http://127.0.0.1:$PORT/index.php/addons/addons_install/Community/crypto_gateway/install/1.0.0/0.0.0'
@@ -118,6 +121,37 @@ INSTALL_OUT=$(inphp "
 # The installer echoes progress; a fatal SQL error prints 'Error Code'.
 check "installer reported no SQL error" \
     "$(printf '%s' "$INSTALL_OUT" | grep -ciE 'Error Code|Unable to copy')" "0"
+
+# The 1.0.0 state the live deployment is actually in: no fee-bearer setting,
+# reconcile cron present but DISABLED. These absences are what 1.0.1 fixes.
+check "1.0.0 state: fee-bearer setting absent" \
+    "$(sq "SELECT COUNT(*) FROM \`system\` WHERE name='crypto_fee_paid_by_user'")" "0"
+check "1.0.0 state: reconcile cron disabled" \
+    "$(sq "SELECT status FROM cron_settings WHERE name='Crypto Reconcile'")" "0"
+
+# ---------------------------------------------------------------------------
+echo
+echo "B2. upgrade 1.0.0 -> 1.0.1 through the REAL walker"
+
+# addons.php strips the dots and iterates 101..101, importing
+# database/crypto_gateway_1.0.1.sql. This is the code path the live server
+# will take, run here rather than reasoned about: the walker's version
+# arithmetic (str_replace + str_split) is exactly the kind of thing that
+# breaks on inspection-proof-only changes.
+UPDATE_OUT=$(inphp "
+  J=/tmp/admin.jar
+  curl -sS -b \$J 'http://127.0.0.1:$PORT/index.php/addons/addons_install/Community/crypto_gateway/update/1.0.1/1.0.0'
+")
+check "updater reported no SQL error" \
+    "$(printf '%s' "$UPDATE_OUT" | grep -ciE 'Error Code|Unable to copy')" "0"
+check "delta applied: fee-bearer setting present, ON" \
+    "$(sq "SELECT value FROM \`system\` WHERE name='crypto_fee_paid_by_user'")" "1"
+check "delta applied: unverified-alert watermark present" \
+    "$(sq "SELECT value FROM \`system\` WHERE name='crypto_unverified_notify_watermark'")" "0"
+check "delta applied: unverified-alert template present" \
+    "$(sq "SELECT COUNT(*) FROM default_templates WHERE name='crypto_unverified_alert'")" "1"
+check "delta applied: reconcile cron now ENABLED" \
+    "$(sq "SELECT status FROM cron_settings WHERE name='Crypto Reconcile'")" "1"
 
 # ---------------------------------------------------------------------------
 echo
@@ -140,8 +174,8 @@ check "email template installed" \
 # The installer records the package in the addons table -- this is install state.
 check "addons-table row written" \
     "$(sq "SELECT COUNT(*) FROM addons WHERE package_name='crypto_gateway'")" "1"
-check "  with the installed version" \
-    "$(sq "SELECT version FROM addons WHERE package_name='crypto_gateway'")" "1.0.0"
+check "  with the upgraded version" \
+    "$(sq "SELECT version FROM addons WHERE package_name='crypto_gateway'")" "1.0.1"
 check "  and a non-empty file manifest" \
     "$(sq "SELECT LENGTH(files) > 2 FROM addons WHERE package_name='crypto_gateway'")" "1"
 

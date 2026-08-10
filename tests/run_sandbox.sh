@@ -219,7 +219,7 @@ run_case() {
     inv_json=$(CG_KEY="$API_KEY" CG_ORDER="$order_ref" CG_CB="$CALLBACK" CG_AMT="$AMOUNT" php -r '
 define("BASEPATH", __DIR__);
 require_once "/var/www/html/astpp/addons/Community/crypto_gateway/web_interface/astpp/application/modules/crypto_gateway/libraries/Nowpayments_processor.php";
-$p = new Nowpayments_processor(array("api_key" => getenv("CG_KEY"), "secret" => "x", "sandbox" => true));
+$p = new Nowpayments_processor(array("api_key" => getenv("CG_KEY"), "secret" => "x", "sandbox" => true, "fee_paid_by_user" => true));
 $r = new Crypto_charge_request();
 $r->order_ref      = getenv("CG_ORDER");
 $r->quoted_amount  = getenv("CG_AMT");
@@ -237,6 +237,21 @@ catch (Crypto_processor_error $e) { echo json_encode(array("error" => $e->getMes
         printf '        %s\n' "$(printf '%s' "$inv_json" | head -c 200)"
         return
     fi
+
+    # Fee bearer, proven against the REAL endpoint, not a canned transport.
+    # The response must echo both flags true: is_fee_paid_by_user shifts
+    # NOWPayments' service/network fees onto the payer, and their API ties it
+    # to fixed-rate mode. An offline probe cannot prove the sandbox ACCEPTS
+    # these parameters on /v1/invoice -- exactly the lesson `case` taught us
+    # on this same endpoint.
+    local fee_flags
+    fee_flags=$(printf '%s' "$inv_json" | php -r '
+        $j = json_decode(stream_get_contents(STDIN), true);
+        $r = isset($j["raw"]) ? $j["raw"] : array();
+        $u = isset($r["is_fee_paid_by_user"]) && $r["is_fee_paid_by_user"] === true;
+        $f = isset($r["is_fixed_rate"]) && $r["is_fixed_rate"] === true;
+        echo ($u ? "user" : "merchant") . "/" . ($f ? "fixed" : "float");')
+    check "[$label] invoice: fees on payer, rate fixed" "$fee_flags" "user/fixed"
 
     # --- 2. the payment, with the scripted case ---------------------------
     local pay_http

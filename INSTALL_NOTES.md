@@ -89,16 +89,39 @@ the guarantee is off.
    `<base_url>/crypto_gateway/cryptowebhook/<processor>`. For NOWPayments this
    is per-invoice (sent automatically). For Paymento it is a one-time
    store-level registration — see PROCESSOR_CHECKLIST.md.
-3. **Enable the reconciler cron.** The `Crypto Reconcile` row in Cron Settings
-   ships **disabled** (status 0). Enable it once the webhook URL is live — it is
-   the only recovery path for a dropped callback. Its URL ends in a per-install
-   **shared secret** the installer generated (`.../cryptoreconcile/run/<secret>/`);
-   over HTTP the endpoint refuses any request without it, so an anonymous caller
-   cannot trigger sweeps. **Do not hand-edit that URL** — dropping the secret
-   breaks the cron. See DECISIONS.md entry 28.
+3. **Verify the reconciler cron is enabled.** As of 1.0.1 the
+   `Crypto Reconcile` row in Cron Settings ships **enabled** — it is the
+   recovery path for a dropped callback AND the thing that emails the company
+   address when webhook deliveries fail signature verification. The settings
+   health panel shows CRITICAL while it (or ASTPP's broadcast-email cron) is
+   off. Its URL ends in a per-install **shared secret** the installer
+   generated (`.../cryptoreconcile/run/<secret>/`); over HTTP the endpoint
+   refuses any request without it, so an anonymous caller cannot trigger
+   sweeps. **Do not hand-edit that URL** — dropping the secret breaks the
+   cron. See DECISIONS.md entries 28 and 33.
 4. `crypto_accept_attestation` stays **off** unless you deliberately accept
    crediting on a processor's unverified word (NOWPayments has no on-chain
    confirmation data). See DECISIONS.md entry 11.
+5. **NOWPayments dashboard: add a payout wallet for every coin you accept.**
+   A coin without a wallet is auto-converted to your base currency at the
+   exchange fee plus spread, on our side. No API parameter controls this —
+   dashboard only. See FIRST_LIVE_TOPUP.md §0.3b.
+6. **Fees ride on the customer** (`crypto_fee_paid_by_user`, default ON):
+   invoices are created with `is_fee_paid_by_user` + `is_fixed_rate`. The
+   customer pays NOWPayments' 1% service fee and network fees on top of the
+   quote; the rate holds for 10 minutes. Set the row to `0` only if you
+   deliberately want to absorb fees instead. See DECISIONS.md entry 34.
+
+## Upgrading 1.0.0 → 1.0.1
+
+Use the admin panel's **Update** button (Addons → Community). The installer
+walks the version delta and imports `database/crypto_gateway_1.0.1.sql`,
+which adds the fee-bearer setting (ON), the unverified-alert template and
+watermark, and **enables the reconcile cron**. Code changes riding along:
+lexeme-preserving IPN signature verification (fixes the live 2026-08
+verification failure — DECISIONS.md entry 32) and unverified-delivery alert
+digests (entry 33). After upgrading, redeliver any stuck IPNs from the
+NOWPayments dashboard; they will verify and credit.
 
 ## Uninstall keeps the money records
 

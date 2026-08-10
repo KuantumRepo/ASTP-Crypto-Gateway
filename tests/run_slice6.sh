@@ -83,8 +83,9 @@ check "admin sees Payments + Gateway (2 rows)" \
 echo
 echo "B. admin settings placement"
 
+# 10 as of 1.0.1: crypto_fee_paid_by_user joined the tab.
 check "non-secret rows on the payment_methods tab" \
-    "$(sq "SELECT COUNT(*) FROM \`system\` WHERE group_title='payment_methods' AND name LIKE 'crypto_%' AND is_display=0")" "9"
+    "$(sq "SELECT COUNT(*) FROM \`system\` WHERE group_title='payment_methods' AND name LIKE 'crypto_%' AND is_display=0")" "10"
 check "secret rows are NOT on it" \
     "$(sq "SELECT COUNT(*) FROM \`system\` WHERE group_title='payment_methods' AND name IN ('crypto_webhook_secret','crypto_paymento_api_key','crypto_nowpayments_api_key')")" "0"
 check "secrets are hidden (is_display=1)" \

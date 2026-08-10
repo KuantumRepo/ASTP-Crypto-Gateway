@@ -107,10 +107,29 @@ reimplement it.
 
 ## Callback authentication
 
+- **Find the processor's official verification sample first, and follow it.
+  Then distrust it: prove it against a production-shaped payload before
+  shipping.** Official samples are written for the demo payload, not for
+  yours. NOWPayments' own PHP sample (decode → ksort → `json_encode`) is
+  broken for any payload carrying a number under ~0.0001, because their
+  signer is Node and `JSON.stringify` writes `0.00009756` where PHP's
+  re-encoder writes `9.756e-5`. That sample, faithfully implemented, rejected
+  five real IPNs on our first live payment (2026-08).
 - Algorithm, and what EXACTLY is signed: the raw request bytes, or a
   re-serialisation (sorted keys? escaped slashes?). If their reference
   implementations disagree, accept every variant their own code produces, with
   `hash_equals` on each, no short circuit.
+- If it is a re-serialisation: **how does THEIR serialiser render scalars,
+  and does yours reproduce it byte-for-byte?** Scientific notation on small
+  or large numbers, trailing zeros, integer-valued floats, unicode and slash
+  escaping — every one of these differs between languages. Do not re-encode
+  at all: canonicalise by re-ordering the raw lexemes of the body you were
+  sent (see `Nowpayments_processor::_canonicalise_raw()`), and test with
+  values below 0.0001, a nested object, non-ASCII text, and a URL.
+- Does the processor have a dashboard setting that changes the callback
+  payload format (NOWPayments: "Classic" JSON numbers vs "All-Strings")?
+  Verification must hold under EVERY value of every such toggle — a future
+  operator flipping a dropdown must not be able to take the gateway down.
 - The exact header name — then capture a real delivery and read the actual
   name off it before trusting any spelling in the docs.
 - Signature encoding and case. Hex is case-insensitive; normalise, never
@@ -119,6 +138,41 @@ reimplement it.
   from the authenticated server-to-server fetch.** The callback is a signal.
 - Is the secret a separate credential from the API key? (OxaPay reuses the API
   key as the HMAC secret — one credential to rotate instead of two.)
+- When verification fails in production, the failure must be LOUD: captured,
+  counted, and emailed within minutes (`Crypto_notify::notify_unverified_events`).
+  A verification gate whose failures are silent is how money arrives and
+  nothing credits with nobody told.
+
+## Fees — who bears what, and what parameters control it
+
+Answered from the API docs BEFORE the adapter exists, then verified against a
+real payment's fee breakdown. On our first live NOWPayments payment, three
+fees (`depositFee`, `serviceFee`, `withdrawalFee`) all came out of OUR
+`outcome_amount`, because merchant-pays is their default and nobody had asked
+the question. Policy: **the customer bears every processor cost. Our markup
+is pure margin, never fee recovery — recovering fees through markup while the
+processor also charges the customer double-charges them.**
+
+- Enumerate every fee the processor takes: service/platform fee, deposit
+  network fee, payout/withdrawal network fee, conversion/exchange fee.
+  NOWPayments: 0.5% service normally, 1% for fixed-rate / fee-paid-by-user /
+  converted payments, plus ~0.5% exchange fee AND spread on any coin swap.
+- Which creation parameters shift each fee to the payer, and what do they
+  drag in? NOWPayments: `is_fee_paid_by_user` on `/v1/invoice` and
+  `/v1/payment` — requires `is_fixed_rate`, which freezes the rate for 10
+  minutes and expires the payment after it.
+- What decides the SETTLEMENT currency, and is it an API parameter at all?
+  NOWPayments hosted invoices: it is not — settlement follows the payout
+  wallets configured in the dashboard, and a coin without a configured wallet
+  is auto-converted to the base currency at the exchange fee plus spread
+  (that is how a BTC payment settled as ETH). `payout_currency` only applies
+  to external-payout calls. If the answer is "dashboard config", write the
+  required config into the install docs, because no code change can enforce it.
+- Prove the parameters against the sandbox, not a canned transport: the
+  creation RESPONSE must echo the flags back (`run_sandbox.sh` asserts
+  `is_fee_paid_by_user`/`is_fixed_rate` come back `true`).
+- Then reconcile with our own pricing: if the processor now charges the
+  customer, what is our markup FOR? State the answer in the setting's comment.
 
 ## Server-to-server fetch
 

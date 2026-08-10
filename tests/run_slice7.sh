@@ -15,6 +15,9 @@
 #   D. A down processor costs a bounded number of calls, not one per open row.
 #   E. Quote expiry releases the collision key, and an expired-then-late
 #      payment still credits.
+#   F. Unverified webhook deliveries raise an email digest, exactly once per
+#      event, carrying nothing from the (attacker-writable) bodies. Added
+#      after the 2026-08 live incident, where five rejected IPNs were silent.
 #
 # Usage: ./run_slice7.sh <app-root>
 #
@@ -252,6 +255,78 @@ check "late settlement still credited" "$(rfield "$OUT" credited)" "1"
 check "  balance moved"                "$(sq "SELECT balance FROM accounts WHERE id=$ACCOUNT")" "$WANT"
 check "  row recovered to CREDITED"    "$(sq "SELECT status FROM crypto_payment WHERE processor_ref='$REF'")" "CREDITED"
 sq "DELETE FROM crypto_payment WHERE processor_ref='$REF'"
+
+# ---------------------------------------------------------------------------
+echo
+echo "F. unverified deliveries raise a digest, once each"
+
+# The live failure this exists for: five real IPNs rejected by a broken
+# canonicalisation and NOBODY WAS TOLD. The sweep must email a digest for
+# unverified webhook events, exactly once per event, watermarked -- and say
+# nothing from the (attacker-writable) bodies themselves.
+
+sq "DELETE FROM crypto_webhook_event WHERE processor='stub7alert'"
+sq "DELETE FROM mail_details WHERE template='crypto_unverified_alert'"
+# Park the watermark at the CURRENT high-water mark, not 0: earlier slices
+# leave unverified events of their own behind, and this section asserts exact
+# counts for the events it seeds.
+sq "UPDATE \`system\` SET value=(SELECT COALESCE(MAX(id),0) FROM crypto_webhook_event) WHERE name='crypto_unverified_notify_watermark'"
+sq "UPDATE \`system\` SET value='1' WHERE name='crypto_review_notify'"
+# The digest goes to the company address -- make sure one exists.
+sq "UPDATE invoice_conf SET emailaddress='ops@example.invalid' WHERE accountid=1"
+
+sq "INSERT INTO crypto_webhook_event
+      (received_at, processor, remote_addr, request_method, request_uri,
+       sub_path, headers_json, raw_body, body_bytes, body_truncated,
+       body_sha256, verified, outcome)
+    VALUES (NOW(),'stub7alert','203.0.113.9','POST','/x','stub7alert','{}',
+            '{\"forged\":1}',12,0,SHA2('{\"forged\":1}',256),0,'unverified'),
+           (NOW(),'stub7alert','203.0.113.9','POST','/x','stub7alert','{}',
+            '{\"forged\":2}',12,0,SHA2('{\"forged\":2}',256),0,'unverified')"
+
+OUT=$(recon)
+check "sweep reported the alert"        "$(rfield "$OUT" unverified_alerted)" "2"
+check "exactly one digest email queued" "$(sq "SELECT COUNT(*) FROM mail_details WHERE template='crypto_unverified_alert'")" "1"
+check "digest is queued for delivery"   "$(sq "SELECT status FROM mail_details WHERE template='crypto_unverified_alert' LIMIT 1")" "1"
+check "digest counts both events"       "$(sq "SELECT body LIKE '%2 webhook%' FROM mail_details WHERE template='crypto_unverified_alert' LIMIT 1")" "1"
+# Nothing from the body: the digest reports our bookkeeping, never the payload.
+check "digest carries no body content"  "$(sq "SELECT body LIKE '%forged%' FROM mail_details WHERE template='crypto_unverified_alert' LIMIT 1")" "0"
+check "watermark advanced past both"    "$(sq "SELECT CAST(value AS UNSIGNED) >= (SELECT MAX(id) FROM crypto_webhook_event WHERE processor='stub7alert') FROM \`system\` WHERE name='crypto_unverified_notify_watermark'")" "1"
+
+# A second sweep with nothing new must NOT email again.
+OUT=$(recon)
+check "second sweep: nothing re-alerted" "$(rfield "$OUT" unverified_alerted)" "0"
+check "  still exactly one digest"       "$(sq "SELECT COUNT(*) FROM mail_details WHERE template='crypto_unverified_alert'")" "1"
+
+# A NEW unverified event after the watermark alerts again -- fresh digest.
+sq "INSERT INTO crypto_webhook_event
+      (received_at, processor, remote_addr, request_method, request_uri,
+       sub_path, headers_json, raw_body, body_bytes, body_truncated,
+       body_sha256, verified, outcome)
+    VALUES (NOW(),'stub7alert','203.0.113.9','POST','/x','stub7alert','{}',
+            '{\"forged\":3}',12,0,SHA2('{\"forged\":3}',256),0,'unverified')"
+OUT=$(recon)
+check "new event: alerted again"        "$(rfield "$OUT" unverified_alerted)" "1"
+check "  second digest queued"          "$(sq "SELECT COUNT(*) FROM mail_details WHERE template='crypto_unverified_alert'")" "2"
+
+# Off means off: with crypto_review_notify=0 nothing is queued and the
+# watermark stays put, so turning it back on still tells the whole story.
+sq "UPDATE \`system\` SET value='0' WHERE name='crypto_review_notify'"
+sq "INSERT INTO crypto_webhook_event
+      (received_at, processor, remote_addr, request_method, request_uri,
+       sub_path, headers_json, raw_body, body_bytes, body_truncated,
+       body_sha256, verified, outcome)
+    VALUES (NOW(),'stub7alert','203.0.113.9','POST','/x','stub7alert','{}',
+            '{\"forged\":4}',12,0,SHA2('{\"forged\":4}',256),0,'unverified')"
+OUT=$(recon)
+check "notify off: no alert"            "$(rfield "$OUT" unverified_alerted)" "0"
+check "  no third digest"               "$(sq "SELECT COUNT(*) FROM mail_details WHERE template='crypto_unverified_alert'")" "2"
+sq "UPDATE \`system\` SET value='1' WHERE name='crypto_review_notify'"
+OUT=$(recon)
+check "notify back on: backlog alerted" "$(rfield "$OUT" unverified_alerted)" "1"
+
+sq "DELETE FROM crypto_webhook_event WHERE processor='stub7alert'"
+sq "DELETE FROM mail_details WHERE template='crypto_unverified_alert'"
 
 # ---------------------------------------------------------------------------
 # Canary. See the other runners: with CRYPTO_GATEWAY_CANARY=1 this section

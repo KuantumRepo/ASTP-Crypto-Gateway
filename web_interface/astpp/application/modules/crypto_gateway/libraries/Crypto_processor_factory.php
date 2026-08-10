@@ -176,6 +176,16 @@ class Crypto_processor_factory
             // Adapters with no sandbox of their own ignore this.
             'sandbox' => isset($settings['crypto_sandbox'])
                 && trim((string) $settings['crypto_sandbox']) === '1',
+
+            // Policy: the customer bears every processor cost. Fee-shifting is
+            // requested at charge creation, so it rides through the factory
+            // like the other per-deployment facts. Default ON -- both when the
+            // row says '1' and when the row does not exist yet (a database
+            // from before 1.0.1): absorbing fees must be the explicit choice,
+            // not the accident of a missed upgrade step. Exactly '0' disables.
+            // Adapters without a fee-bearer knob ignore this.
+            'fee_paid_by_user' => !isset($settings['crypto_fee_paid_by_user'])
+                || trim((string) $settings['crypto_fee_paid_by_user']) !== '0',
         ));
     }
 
@@ -237,6 +247,7 @@ class Crypto_processor_factory
             'crypto_nowpayments_api_key',
             'crypto_accept_attestation',
             'crypto_sandbox',
+            'crypto_fee_paid_by_user',
         );
     }
 

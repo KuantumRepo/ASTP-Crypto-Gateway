@@ -379,6 +379,43 @@ class Cryptosettings extends MX_Controller
             );
         }
 
+        // ---- The two crons the alerting chain rides on ---------------------
+        //
+        // Unverified-delivery digests and review digests are queued by the
+        // reconcile sweep and delivered by ASTPP's broadcast-email cron. With
+        // either one off, a failing webhook is silent again -- which is
+        // exactly how the first live payment sat uncredited for hours in
+        // 2026-08. Disabled is therefore CRITICAL here, not a footnote in an
+        // install document.
+        $cron = $this->db->query(
+            "SELECT status FROM cron_settings WHERE name = 'Crypto Reconcile' LIMIT 1");
+        if (!is_object($cron) || !$cron->num_rows() || (int) $cron->row()->status !== 1) {
+            $out[] = array(
+                'level'  => 'critical',
+                'title'  => 'Reconcile cron is ' . (is_object($cron) && $cron->num_rows() ? 'disabled' : 'missing'),
+                'detail' => 'Dropped-delivery recovery, quote expiry, review digests'
+                    . ' and unverified-callback alerts all run from this cron. While'
+                    . ' it is off, a callback that fails signature verification is'
+                    . ' recorded but NOBODY IS TOLD, and a lost delivery is never'
+                    . ' retried.',
+                'fix'    => 'Enable the "Crypto Reconcile" job under Settings > Cron'
+                    . ' (it ships enabled as of 1.0.1).',
+            );
+        }
+
+        $mailer = $this->db->query(
+            "SELECT status FROM cron_settings WHERE file_path LIKE '%broadcastemail/broadcast_email%' LIMIT 1");
+        if (is_object($mailer) && $mailer->num_rows() && (int) $mailer->row()->status !== 1) {
+            $out[] = array(
+                'level'  => 'critical',
+                'title'  => 'Email broadcast cron is disabled',
+                'detail' => 'Alert emails (review flags, unverified callbacks) are'
+                    . ' queued into mail_details but never sent while this cron is'
+                    . ' off. The queue grows and the alarm stays silent.',
+                'fix'    => 'Enable ASTPP\'s email broadcast job under Settings > Cron.',
+            );
+        }
+
         return $out;
     }
 }

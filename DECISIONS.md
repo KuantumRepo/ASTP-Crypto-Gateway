@@ -1094,6 +1094,130 @@ the honest test is a browser that asserts the `pending_json` XHR actually fires.
 
 ---
 
+## 32. The live signature failure: NOWPayments signs JavaScript's rendering, not PHP's
+
+**Decision.** `Nowpayments_processor` canonicalises by re-ordering the raw
+lexemes of the body it was sent — values are never decoded and re-encoded —
+in both deep- and shallow-sort variants (`_canonicalise_raw()`). The old
+decode → `ksort` → `json_encode` canonicaliser is deleted.
+
+**What happened.** First live payment, 2026-08. Five real IPNs arrived,
+`x-nowpayments-sig` detected, all five `verified=0`, money in the wallet,
+nothing credited (`crypto_webhook_event` id 9 is the pinned fixture). Direct
+test on the server proved the raw-body HMAC does not match, so they sign a
+re-serialisation — which we knew and had implemented per BOTH of their
+official samples. What neither sample says: their signer is their Node stack.
+`JSON.stringify` writes `0.00009756`; PHP's `json_encode` of the same decoded
+value writes `9.756e-5`. The payload carried three such amounts. Different
+bytes, different HMAC, dead gateway. The sandbox never caught it because
+sandbox amounts are never below 0.0001 — the same shape as every other bug
+this project has logged: dev conditions that do not exist in production.
+NOWPayments' own official PHP sample has this bug.
+
+**Why lexeme re-ordering and not a smarter re-encoder.** Their signer and
+their body serialiser are the same `JSON.stringify`, so the bytes on the wire
+ARE the rendering that was hashed; re-ordering them cannot miss, while a PHP
+re-encoder must emulate ECMAScript number formatting forever. It also makes
+verification indifferent to their "Classic" vs "All-Strings" dashboard
+payload toggle (quoted scalars are lexemes too) and to PHP's unicode/slash
+escaping defaults. Malformed JSON canonicalises to null and fails closed.
+
+**Proof gate.** `tests/nowpayments_sig_lab.php` runs on the server against
+the captured event and prints which candidate reproduces the real signature
+(the secret never leaves the box; the canonical form's sha256 does). The
+release does not ship until it reports a match, and probe section D3 pins
+the exported body + canonical hash permanently. Probe section D2 holds the
+regression trap: on the incident-shaped fixture, the old re-encoder's
+signature must be REJECTED.
+
+**The lab verdict (2026-08-10, two runs).** Run one, event 9: NO candidate
+matched -- and the lexeme canonical sha256 equalled the raw body's, proving
+NOWPayments delivers the body already key-sorted. With re-ordering ruled out
+as a factor on that body, the surviving explanation was the SECRET, and that
+is what it was: the stored IPN secret was stale. Run two, event 12 (same
+payment redelivered after the secret was corrected, dashboard now on
+All-Strings): their signature reproduced over the RAW BYTES exactly as
+delivered -- and identically over lexeme-deep and lexeme-shallow, because
+sorted-body canonicalisation is the identity. PHP re-encoding produced a
+different form and the wrong MAC on both runs, confirming the shipped bug
+independently of the secret.
+
+Two consequences folded back in: (1) the raw bytes are now ALWAYS a
+verification candidate (an HMAC under the secret over the received bytes is
+the strongest authentication, not a weaker one; the sorted candidates remain
+for the day a delivery arrives unsorted); (2) `sort_mode` stays `both` -- a
+pre-sorted body cannot discriminate deep from shallow, so pinning one would
+be a guess wearing a test's clothes. Both real bodies (event 9 Classic,
+event 12 All-Strings) are pinned in probe section D3 with their
+identity-property hashes and full end-to-end verification.
+
+## 33. Unverified deliveries alert within minutes, and the reconcile cron ships enabled
+
+**Decision.** `Crypto_notify::notify_unverified_events()` emails a digest of
+`crypto_webhook_event` rows with `outcome='unverified'` past a stored
+watermark, once per event, from every reconcile sweep. The digest carries
+only our bookkeeping (event id, processor slug, time, body sha256) — never
+body content, which is attacker-writable by definition. The reconcile cron
+row is flipped to enabled by the 1.0.1 SQL, and the settings health panel
+shows CRITICAL when either the reconcile cron or ASTPP's broadcast-email
+cron is off.
+
+**Why.** The incident in entry 32 was found by a human going looking. The
+health panel already counted unverified deliveries — a panel nobody is told
+to open is not a control (the reasoning that created `Crypto_notify` in the
+first place, now applied to its own blind spot). A wrong secret, a rotated
+secret, or a processor-side format change must surface in minutes.
+
+**Rejected alternative: the "doorbell" loosening.** Proposed during
+diagnosis: let an unverified callback still trigger the authoritative fetch,
+since amounts and state come from the fetch anyway. Rejected — it would
+permanently loosen a security boundary to work around a serialisation bug we
+fully understood, it holds only while nothing downstream ever reads a
+callback field, and it hands an anonymous POST a free outbound API call
+(rate-limit exhaustion against our processor account). Verification stays a
+hard gate; the gate's failures get loud instead.
+
+## 34. The customer bears every processor fee; markup is margin, not recovery
+
+**Decision.** `create_charge` sends `is_fee_paid_by_user: true` and
+`is_fixed_rate: true` on `/v1/invoice`, controlled by the
+`crypto_fee_paid_by_user` setting, default ON — including when the row is
+absent, so a missed upgrade step cannot silently revert to us absorbing
+fees. `'0'` is the only spelling that disables it.
+
+**What happened.** Event 9's payload: `price_amount` 5.17 EUR,
+`fee: {depositFee: 0.000218, serviceFee: 0.000031, withdrawalFee: 0.00006}`
+(ETH) — all three deducted from `outcome_amount`, our side, because
+merchant-pays is NOWPayments' default. Policy is the opposite.
+
+**Costs accepted with it (their documented terms).** The payer-borne service
+fee is 1% instead of the 0.5% we would absorb, and fixed-rate mode freezes
+the exchange rate for 10 minutes — an unpaid payment then expires and the
+customer retries.
+
+**The conversion leak, and why it is dashboard config.** The same payment
+was paid in BTC and settled in ETH: no BTC payout wallet was configured, so
+NOWPayments auto-converted at ~0.5% exchange fee plus spread. No parameter
+on the hosted-invoice flow controls this (`payout_currency` belongs to
+external-payout calls); the fix is a payout wallet per accepted coin in
+their dashboard, written into FIRST_LIVE_TOPUP.md as a required step.
+
+**Markup.** `crypto_markup_percent` stays default 0 and its comment now says
+what it is: pure house margin. With the processor charging the customer
+directly, recovering fees through markup would double-charge.
+
+## 35. Recovery for a payment with NO callback at all: deferred, with its trade-off named
+
+**Decision.** Not built in 1.0.1. The only API route from an invoice id to
+its payment ids is `GET /v1/payment/?invoiceId=`, which requires a JWT from
+`POST /v1/auth` — the dashboard email and password, credentials that also
+unlock payouts. Storing those in the `system` table buys automatic recovery
+of a payment whose every callback was lost, at the price of keeping
+payout-capable credentials in the database. Entry 33's alerting turns that
+failure mode from silent into visible-within-minutes, and the manual
+fallback (dashboard IPN redelivery) is documented in FIRST_LIVE_TOPUP.md.
+Revisit if a real payment ever loses every callback.
+
 ## Open items
 
 - **Admin menu integration** — the settings page is URL-reachable only. See
@@ -1110,13 +1234,20 @@ the honest test is a browser that asserts the `pending_json` XHR actually fires.
   four spellings across three sources for two fields (one of which has a
   trailing space *inside* the JSON key in Paymento's own example). Set, then
   read back via `GET` and confirm what actually stuck.
-- **NOWPayments canonicalisation** — their Node sample deep-sorts nested
-  objects, their PHP sample `ksort`s once. For a nested payload these produce
-  different signatures. The adapter accepts both and the tests assert they
-  genuinely differ; the sandbox settles which the server really uses, after
-  which `sort_mode` pins it. Until then, the test and the adapter could in
-  principle share a misconception about the real wire format — only a live
-  delivery can rule that out.
+- **NOWPayments canonicalisation: RESOLVED THE HARD WAY.** The feared
+  "shared misconception about the real wire format" happened on the first
+  live payment — not the sort order, but the scalar rendering. See entry 32.
+  The lexeme canonicaliser replaces re-encoding; `sort_mode` pinning waits on
+  the lab-script verdict from the real event (expected: deep).
+- **Pin `sort_mode` after the lab run: RESOLVED — it stays `both`, by
+  evidence.** The lab ran twice (entry 32): event 9 exposed a stale secret,
+  event 12 reproduced the real signature over the raw bytes. The body arrives
+  pre-sorted, so deep vs shallow cannot be discriminated and raw is now a
+  standing candidate. D3 is pinned with both real bodies. Gate passed
+  2026-08-10.
+- **NOWPayments JWT recovery for zero-callback payments** — deferred, entry
+  35: needs dashboard email/password in settings. Alerting (entry 33) covers
+  the failure mode meanwhile.
 - **First Paymento testnet payment must be TRON, not Bitcoin.** BTC is UTXO and
   shows a deposit address regardless, so it cannot answer whether EVM/TRON
   checkout demands wallet-connect — the question that decides whether the
