@@ -1151,6 +1151,26 @@ be a guess wearing a test's clothes. Both real bodies (event 9 Classic,
 event 12 All-Strings) are pinned in probe section D3 with their
 identity-property hashes and full end-to-end verification.
 
+**Resolution: TWO SEPARATE FAULTS, one symptom.** The incident was (a) a
+stale IPN secret in the database, and (b) the PHP re-encode canonicalisation
+bug -- independent faults, either sufficient to reject every delivery, both
+present at once. That is precisely why the lab gate ("prove it against the
+captured event before shipping") earned its keep TWICE: after run one, the
+canonicaliser fix alone would have shipped looking complete while the stale
+secret kept the gateway exactly as dead as before -- "fixed" with the same
+symptom; and run one's no-match verdict was also what surfaced the secret as
+a suspect at all. Run two then killed the remaining wrong theories (the
+array-replacer and All-Strings-signing hypotheses) by reproducing the real
+signature, event 12, sig 79f69374...dcde6122 over canonical sha256
+9f0efbba...4ffe49 = the delivered bytes. Confirmed end to end on production
+2026-08-10: webhook event 13 verified=1 -> CREDITED, six delivery attempts,
+exactly one ledger row -- idempotency proven on real money.
+
+The rule this writes into PROCESSOR_CHECKLIST terms: when verification
+fails, assume MULTIPLE faults until the real signature has been reproduced
+from the captured evidence. Fixing the one bug you can see and shipping is
+how the second one gets a free ride.
+
 ## 33. Unverified deliveries alert within minutes, and the reconcile cron ships enabled
 
 **Decision.** `Crypto_notify::notify_unverified_events()` emails a digest of
