@@ -22,7 +22,13 @@ SELECT COUNT(*) FROM information_schema.tables
 -- expect: 3
 ```
 
-**0.2 Configure the processor.** Admin → Configuration → Crypto Gateway:
+**0.2 Configure the processor.** Admin → Configuration → Crypto Gateway —
+**and edit crypto settings ONLY on that page.** ASTPP's own settings-grid
+edit popup (Settings list → edit) silently saves nothing: its handler
+updates `WHERE name = <numeric row id>`, matches no row, and still reports
+success — a changed minimum top-up died exactly there on this deployment.
+The Crypto Gateway page is the save path that is actually tested, and it
+now carries every operational knob (limits, markup, fee bearer, alerts).
 - Payment processor = **NOWPayments**
 - NOWPayments API key = your **live** key
 - Webhook signing secret = your NOWPayments **IPN secret** (a different value)
@@ -304,6 +310,28 @@ NOWPayments (network) or the API key is wrong. Check the web-server error log
 for `crypto_gateway: webhook exception:` — the message includes NOWPayments'
 own response, e.g. `403 INVALID_API_KEY` (wrong or sandbox key), which tells you
 exactly what to fix.
+
+### The two "didn't get paid" statuses — who concluded it
+
+They are not interchangeable; each names WHO decided the top-up was over,
+which is the fact that tells you where to look:
+
+- **`EXPIRED`** — **we** concluded it. The quote sat OPEN for the full
+  `crypto_quote_lifetime` (default 48h) with no word from the processor at
+  all — typically an invoice nobody ever opened. The reconciler timed it out
+  (`review_reason: quote_expired`) and released its unique amount. There is
+  nothing to check at NOWPayments; there was never a payment there.
+- **`CLOSED_UNPAID`** — **the processor** concluded it. A payment attempt
+  existed at NOWPayments and ended in a terminal state that credits nothing;
+  `review_reason` names which (`terminal_without_creditable_settlement:
+  EXPIRED` = their expiry — with fixed-rate mode that is the 10-minute
+  window — `FAILED`, or `REVERSED`). If the customer says they paid, THIS
+  row is where the money conversation starts, in the NOWPayments dashboard.
+
+A double-click pair shows both: the invoice with a payment attempt goes
+`CLOSED_UNPAID` within minutes (their 10-minute window), its untouched twin
+waits out the 48 hours to `EXPIRED`. The admin grid spells this out on the
+status itself.
 
 ### Case D — status is `CLOSED_UNPAID` or a review flag is set
 

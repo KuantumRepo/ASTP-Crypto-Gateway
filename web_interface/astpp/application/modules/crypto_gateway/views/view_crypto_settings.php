@@ -20,6 +20,15 @@
       </div>
     <?php endif; ?>
 
+    <?php if (!empty($invalid)): ?>
+      <div class="alert alert-danger" role="alert">
+        <strong>Rejected, not saved:</strong>
+        <?php echo htmlspecialchars(implode(', ', $invalid), ENT_QUOTES, 'UTF-8'); ?>.
+        The previous values are still in effect. Numbers only (decimal point allowed
+        where the field says so), and the maximum must not be below the minimum.
+      </div>
+    <?php endif; ?>
+
     <?php
     // Health first: a CRITICAL here means the gateway cannot take payments, and
     // that must sit above the form, not below the fold.
@@ -152,6 +161,67 @@
               it can only credit on its own word that funds settled). When off, a payment is credited
               only if the processor supplies per-transaction confirmation counts we verify ourselves.
               Every credit records which basis it used.
+            </small>
+          </div>
+        </div>
+      </div>
+
+      <div class="card mb-4">
+        <div class="card-header bg-secondary text-light"><strong>Limits &amp; pricing</strong></div>
+        <div class="card-body">
+          <?php
+          // Edit these HERE. ASTPP's own settings-grid edit popup silently
+          // saves nothing (it updates WHERE name = <numeric id>, matches no
+          // row, and still reports success), which is how a changed minimum
+          // top-up never reached the database. This page is the save path
+          // that is actually tested.
+          $knobs = array(
+              'crypto_min_topup' => array('Minimum top-up',
+                  'Below this the top-up form refuses the amount. A top-up smaller than network fees plus the processor per-coin minimum costs money to accept.'),
+              'crypto_max_topup' => array('Maximum top-up',
+                  'Empty means no ceiling. Must not be below the minimum.'),
+              'crypto_markup_percent' => array('Markup (%)',
+                  'Pure house margin, folded into the quoted total. NOT fee recovery: processor fees are already borne by the customer at the processor, so 0 here means the customer pays processor costs and nothing more.'),
+              'crypto_quote_lifetime' => array('Quote lifetime (minutes)',
+                  'OPEN quotes older than this are expired by the reconciler and release their unique amount. Deliberately longer than the processors\' own payment windows.'),
+              'crypto_reconcile_batch' => array('Reconcile batch size',
+                  'Rows examined per reconciler run. Bounds the work a down processor can cost.'),
+          );
+          foreach ($knobs as $key => $meta):
+              $is_bad = in_array($key, $invalid, true);
+          ?>
+          <div class="form-group">
+            <label class="control-label" for="<?php echo $key; ?>"><?php echo htmlspecialchars($meta[0], ENT_QUOTES, 'UTF-8'); ?></label>
+            <input type="text" class="form-control<?php echo $is_bad ? ' is-invalid' : ''; ?>" id="<?php echo $key; ?>" name="<?php echo $key; ?>"
+                   value="<?php echo htmlspecialchars($settings[$key], ENT_QUOTES, 'UTF-8'); ?>" />
+            <small class="form-text text-muted"><?php echo htmlspecialchars($meta[1], ENT_QUOTES, 'UTF-8'); ?></small>
+          </div>
+          <?php endforeach; ?>
+
+          <div class="form-group">
+            <div class="custom-control custom-switch">
+              <input type="checkbox" class="custom-control-input" id="crypto_fee_paid_by_user" name="crypto_fee_paid_by_user" value="1"
+                     <?php echo $settings['crypto_fee_paid_by_user'] !== '0' ? ' checked="checked"' : ''; ?> />
+              <label class="custom-control-label" for="crypto_fee_paid_by_user"><strong>Processor fees paid by customer</strong></label>
+            </div>
+            <small class="form-text text-muted">
+              Invoices are created with <code>is_fee_paid_by_user</code> + <code>is_fixed_rate</code>: the
+              payer bears NOWPayments' service fee (1% in this mode) and network fees, and the exchange
+              rate holds for 10 minutes. Turning this OFF means we absorb those fees (0.5% service) --
+              an explicit choice, not a default.
+            </small>
+          </div>
+
+          <div class="form-group mb-0">
+            <div class="custom-control custom-switch">
+              <input type="checkbox" class="custom-control-input" id="crypto_review_notify" name="crypto_review_notify" value="1"
+                     <?php echo $settings['crypto_review_notify'] !== '0' ? ' checked="checked"' : ''; ?> />
+              <label class="custom-control-label" for="crypto_review_notify"><strong>Email alerts (review flags &amp; unverified callbacks)</strong></label>
+            </div>
+            <small class="form-text text-muted">
+              Digest emails to the company address from each reconcile sweep: payments flagged for
+              review, and webhook deliveries that failed signature verification. Turning this off
+              makes those failures silent again -- the condition that hid a live payment for hours.
             </small>
           </div>
         </div>

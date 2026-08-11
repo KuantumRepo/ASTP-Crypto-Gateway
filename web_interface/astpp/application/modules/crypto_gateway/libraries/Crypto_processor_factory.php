@@ -248,6 +248,20 @@ class Crypto_processor_factory
             'crypto_accept_attestation',
             'crypto_sandbox',
             'crypto_fee_paid_by_user',
+            // The operational knobs. These were missing from this list -- and
+            // from the add-on settings page -- which left them editable only
+            // through ASTPP's own configuration surfaces, one of which
+            // (the settings-grid edit popup) silently updates NOTHING: its
+            // save handler filters `WHERE name = <numeric row id>`, reports
+            // success, and matches zero rows. An operator changed the minimum
+            // top-up there and the database never moved. The add-on page now
+            // owns every one of these, with a save handler that is tested.
+            'crypto_min_topup',
+            'crypto_max_topup',
+            'crypto_markup_percent',
+            'crypto_quote_lifetime',
+            'crypto_reconcile_batch',
+            'crypto_review_notify',
         );
     }
 

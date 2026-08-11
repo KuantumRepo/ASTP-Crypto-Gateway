@@ -96,7 +96,17 @@ must_absent  '\.sh$'                        "shell scripts"
 
 echo "-- required contents --"
 must_present "$TECH/module.xml"                                                   "module.xml"
-must_present "$TECH/database/${TECH}_${VERSION}.sql"                              "install SQL"
+# The BASE schema plus every existing delta must ship. A version-named file
+# is deliberately NOT required for the current version: a code-only release
+# (1.0.2 is one) has no delta, and the installer's walker skips a missing
+# crypto_gateway_<v>.sql by design -- proven against the real installer in
+# run_clean_install.sh. Requiring one here would force shipping an empty
+# SQL file just to satisfy this check.
+must_present "$TECH/database/${TECH}_1.0.0.sql"                                   "base install SQL"
+for delta in "$ADDON"/database/${TECH}_1.*.sql; do
+    [ -e "$delta" ] || continue
+    must_present "$TECH/database/$(basename "$delta")"                            "delta $(basename "$delta")"
+done
 must_present "$TECH/database/uninstall.sql"                                       "uninstall SQL"
 must_present "$TECH/web_interface/astpp/application/modules/$TECH/controllers/crypto_gateway.php"   "grid controller"
 must_present "$TECH/web_interface/astpp/application/modules/$TECH/controllers/cryptowebhook.php"    "webhook controller"

@@ -131,16 +131,18 @@ check "1.0.0 state: reconcile cron disabled" \
 
 # ---------------------------------------------------------------------------
 echo
-echo "B2. upgrade 1.0.0 -> 1.0.1 through the REAL walker"
+echo "B2. upgrade 1.0.0 -> current through the REAL walker"
 
-# addons.php strips the dots and iterates 101..101, importing
-# database/crypto_gateway_1.0.1.sql. This is the code path the live server
-# will take, run here rather than reasoned about: the walker's version
-# arithmetic (str_replace + str_split) is exactly the kind of thing that
-# breaks on inspection-proof-only changes.
+# addons.php strips the dots and iterates 101..1xx, importing each
+# database/crypto_gateway_<v>.sql that exists (1.0.1 has one; a code-only
+# release like 1.0.2 deliberately has none and is skipped by the
+# file_exists guard). This is the code path the live server takes, run here
+# rather than reasoned about: the walker's version arithmetic
+# (str_replace + str_split) is exactly the kind of thing that breaks on
+# inspection-proof-only changes.
 UPDATE_OUT=$(inphp "
   J=/tmp/admin.jar
-  curl -sS -b \$J 'http://127.0.0.1:$PORT/index.php/addons/addons_install/Community/crypto_gateway/update/1.0.1/1.0.0'
+  curl -sS -b \$J 'http://127.0.0.1:$PORT/index.php/addons/addons_install/Community/crypto_gateway/update/1.0.2/1.0.0'
 ")
 check "updater reported no SQL error" \
     "$(printf '%s' "$UPDATE_OUT" | grep -ciE 'Error Code|Unable to copy')" "0"
@@ -175,7 +177,7 @@ check "email template installed" \
 check "addons-table row written" \
     "$(sq "SELECT COUNT(*) FROM addons WHERE package_name='crypto_gateway'")" "1"
 check "  with the upgraded version" \
-    "$(sq "SELECT version FROM addons WHERE package_name='crypto_gateway'")" "1.0.1"
+    "$(sq "SELECT version FROM addons WHERE package_name='crypto_gateway'")" "1.0.2"
 check "  and a non-empty file manifest" \
     "$(sq "SELECT LENGTH(files) > 2 FROM addons WHERE package_name='crypto_gateway'")" "1"
 

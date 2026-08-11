@@ -138,8 +138,18 @@ class Crypto_gateway_model extends CI_Model
         }
 
         if ($flag) {
+            // The two did-not-get-paid statuses say WHO concluded it, because
+            // that is the fact an operator acts on. EXPIRED: our reconciler
+            // timed the quote out -- the processor was never heard from at
+            // all. CLOSED_UNPAID: the PROCESSOR reported a terminal state
+            // that credits nothing (its own expiry, a failure, a refund --
+            // review_reason names which). A live operator read the two as
+            // interchangeable and had to ask; the grid now answers instead.
             $this->db->select("crypto_payment.*, accounts.number AS account_number,"
-                . " crypto_payment.status AS display_status,"
+                . " CASE crypto_payment.status"
+                . "   WHEN 'EXPIRED' THEN 'EXPIRED <small>(quote lapsed, processor never heard from)</small>'"
+                . "   WHEN 'CLOSED_UNPAID' THEN 'CLOSED_UNPAID <small>(closed by processor, nothing creditable)</small>'"
+                . "   ELSE crypto_payment.status END AS display_status,"
                 . " CASE WHEN review_reason IS NULL THEN ''"
                 . "      WHEN reviewed_at IS NOT NULL THEN CONCAT(review_reason, ' <span class=\"badge badge-success\">', reviewed_by, '</span>')"
                 . "      ELSE CONCAT(review_reason, ' <span class=\"badge badge-warning\">NEEDS REVIEW</span>') END AS review_display,"

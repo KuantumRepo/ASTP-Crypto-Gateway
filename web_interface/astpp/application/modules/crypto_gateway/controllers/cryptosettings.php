@@ -67,12 +67,23 @@ class Cryptosettings extends MX_Controller
     {
         $settings = $this->_settings();
 
+        // Field names the last save refused, echoed back so a rejected value
+        // is a visible event, not a silent keep-the-old-one. Names only, from
+        // our own whitelist -- never attacker text.
+        $invalid = array();
+        foreach (explode(',', (string) $this->input->get('invalid')) as $f) {
+            if (in_array($f, $this->_keys(), true)) {
+                $invalid[] = $f;
+            }
+        }
+
         $data = array(
             'health'     => $this->_health(),
             'settings'   => $settings,
             'processors' => Crypto_processor_factory::available(),
             'accepted'   => Crypto_processor_factory::accepted_bases($settings),
             'saved'      => (bool) $this->input->get('saved'),
+            'invalid'    => $invalid,
         );
 
         // Full-width admin page (extends master.php only), like the grid
@@ -121,7 +132,56 @@ class Cryptosettings extends MX_Controller
         $this->db->query('UPDATE `system` SET value = ? WHERE name = ?',
             array($sandbox, 'crypto_sandbox'));
 
-        redirect(base_url() . 'crypto_gateway/cryptosettings/index?saved=1');
+        // The other two switches, same contract.
+        foreach (array('crypto_fee_paid_by_user', 'crypto_review_notify') as $k) {
+            $v = $this->input->post($k) === '1' ? '1' : '0';
+            $this->db->query('UPDATE `system` SET value = ? WHERE name = ?', array($v, $k));
+        }
+
+        // The numeric knobs. This page exists as their save path because
+        // ASTPP's own settings-grid edit popup is a silent no-op (its handler
+        // updates `WHERE name = <numeric id>`, matches nothing, and reports
+        // success) -- an operator changed the minimum top-up there and nothing
+        // moved. Values are validated here and an invalid one is REFUSED
+        // loudly (named in the redirect), never silently kept or coerced.
+        $invalid = array();
+        $numeric = array(
+            //                        pattern                     empty allowed
+            'crypto_min_topup'       => array('/^\d{1,10}(\.\d{1,5})?$/', false),
+            'crypto_max_topup'       => array('/^\d{1,10}(\.\d{1,5})?$/', true),
+            'crypto_markup_percent'  => array('/^\d{1,3}(\.\d{1,5})?$/',  false),
+            'crypto_quote_lifetime'  => array('/^[1-9]\d{0,5}$/',         false),
+            'crypto_reconcile_batch' => array('/^[1-9]\d{0,3}$/',         false),
+        );
+        $clean = array();
+        foreach ($numeric as $k => $rule) {
+            $v = $this->input->post($k);
+            if ($v === null) {
+                continue; // field not on the submitted form: leave it alone
+            }
+            $v = trim((string) $v);
+            if ($v === '' ? !$rule[1] : !preg_match($rule[0], $v)) {
+                $invalid[] = $k;
+                continue;
+            }
+            $clean[$k] = $v;
+        }
+
+        // Cross-field: a ceiling below the floor would make every top-up
+        // amount invalid at once. Refuse the pair rather than store a trap.
+        if (isset($clean['crypto_min_topup'], $clean['crypto_max_topup'])
+            && $clean['crypto_max_topup'] !== ''
+            && bccomp($clean['crypto_max_topup'], $clean['crypto_min_topup'], 5) < 0) {
+            $invalid[] = 'crypto_max_topup';
+            unset($clean['crypto_max_topup']);
+        }
+
+        foreach ($clean as $k => $v) {
+            $this->db->query('UPDATE `system` SET value = ? WHERE name = ?', array($v, $k));
+        }
+
+        $suffix = empty($invalid) ? '' : '&invalid=' . implode(',', $invalid);
+        redirect(base_url() . 'crypto_gateway/cryptosettings/index?saved=1' . $suffix);
     }
 
     // ------------------------------------------------------------------

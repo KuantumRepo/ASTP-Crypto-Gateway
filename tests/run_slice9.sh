@@ -46,10 +46,13 @@ echo "A. the package is shaped the way the installer expects"
 check "module.xml present"        "$([ -f "$ADDON/module.xml" ] && echo yes || echo no)" "yes"
 check "tech_name matches folder"  "$(grep -oE '<tech_name>[^<]+' "$ADDON/module.xml" | sed 's/<tech_name>//')" "crypto_gateway"
 check "status is production"      "$(grep -oE '<status>[^<]+' "$ADDON/module.xml" | sed 's/<status>//')" "production"
-check "version single-digit parts" "$(grep -oE '<version>[^<]+' "$ADDON/module.xml" | sed 's/<version>//')" "1.0.1"
+check "version single-digit parts" "$(grep -oE '<version>[^<]+' "$ADDON/module.xml" | sed 's/<version>//')" "1.0.2"
 check "base install SQL present (walker imports it first)" \
     "$([ -f "$INSTALL_SQL" ] && echo yes || echo no)" "yes"
-check "delta SQL named for the module.xml version" \
+# 1.0.2 is code-only: the walker skips a missing crypto_gateway_1.0.2.sql
+# (file_exists guard), so no empty delta file is shipped for it. The 1.0.1
+# delta remains the walker's DB step for any pre-1.0.1 install.
+check "1.0.1 delta SQL present for the walker" \
     "$([ -f "$DELTA_SQL" ] && echo yes || echo no)" "yes"
 check "payload lives under web_interface/astpp" \
     "$([ -d "$ADDON/web_interface/astpp/application/modules/crypto_gateway" ] && echo yes || echo no)" "yes"

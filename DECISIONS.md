@@ -1238,6 +1238,56 @@ failure mode from silent into visible-within-minutes, and the manual
 fallback (dashboard IPN redelivery) is documented in FIRST_LIVE_TOPUP.md.
 Revisit if a real payment ever loses every callback.
 
+## 36. Controls must be proven to REACH behaviour (two live bugs, one lesson)
+
+Both found by the operator within hours of go-live, both the same species as
+the fee-flag question: a control that exists, renders, and does nothing
+anyone verified.
+
+**(a) Settings that did not save.** The operator changed the minimum top-up
+from 5 to 20 in ASTPP's settings-grid edit popup; the popup said "setting
+updated successfully!" and the database never moved. Root cause is a core
+ASTPP bug: `systems.php::configuration_save()` passes the numeric row id
+into `system_model::edit_configuration()`, whose second parameter is
+filtered as `WHERE name = ?` -- the UPDATE matches zero rows for EVERY
+setting, ours and ASTPP's own, and success is reported regardless. (The
+tabbed configuration page posts by field name and saves correctly; only the
+grid popup is a no-op.) The core file cannot be fixed from an add-on -- an
+overlay would delete it on uninstall (entry 1's rule) -- so the fix is
+ownership: the add-on settings page now carries EVERY operational knob
+(min/max top-up, markup, quote lifetime, reconcile batch, fee bearer,
+alert switch), validates them, refuses garbage BY NAME in the redirect
+rather than silently keeping the old value, and the docs say to edit crypto
+settings nowhere else.
+
+**(b) A double-click bought two invoices.** crypto_payment 16 and 17: two
+identical EUR 5 top-ups in the same second. Each burned a pending slot and a
+unique quoted amount for ONE intent, and the twin with a payment attempt
+then aged into a confusing CLOSED_UNPAID (see below). Fix: a per-account
+GET_LOCK around create plus a duplicate check -- same account, same amount,
+OPEN, within 15 seconds -- that redirects the second submission to the
+top-up that already exists. The lock is held through the processor call so
+the second half of a real double-click lands on the SAME processor invoice,
+redirect_url and all. CI2 sessions are cookie-based and serialise nothing,
+so the lock is the only honest way to close the check-then-insert race; the
+slice test drives it through a multi-worker PHP server because a
+single-worker server would serialise the requests and pass without the lock.
+
+**(c) EXPIRED vs CLOSED_UNPAID, named for WHO concluded it.** Both are
+correct and they are different facts: EXPIRED is OUR reconciler timing out a
+quote the processor was never heard from about; CLOSED_UNPAID is the
+PROCESSOR reporting a terminal state that credits nothing (its expiry --
+10 minutes in fixed-rate mode -- a failure, or a refund; review_reason names
+which). The admin grid now says so on the status itself instead of relying
+on an operator to know.
+
+**The rule this adds to the test suite:** slice 6 section H asserts settings
+reach behaviour THROUGH THE REAL SAVE PATH -- save endpoint, then database,
+then the customer-visible effect (a saved minimum refuses a smaller top-up;
+a saved markup changes the quote). A row that changes, or a save that
+reports success, proves nothing on its own. Section I holds the
+double-click property under true concurrency.
+
 ## Open items
 
 - **Admin menu integration** — the settings page is URL-reachable only. See

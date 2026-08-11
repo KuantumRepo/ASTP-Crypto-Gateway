@@ -134,6 +134,45 @@ class Cryptopay extends MX_Controller
             return $this->_fail('account_is_postpaid');
         }
 
+        // A double-click is ONE intent, not two payments. Two identical EUR 5
+        // rows landed in the same second on the live server (crypto_payment 16
+        // and 17): each burned a pending slot and a unique quoted amount for a
+        // top-up the customer meant once. So: per-account named lock, then
+        // "same amount, OPEN, in the last 15 seconds" means THIS submission is
+        // a duplicate -- send the customer to the top-up that already exists
+        // instead of creating a sibling.
+        //
+        // The lock is what makes the check honest under a real double-click,
+        // where both requests arrive before either has inserted: a bare
+        // check-then-insert passes twice (PHP gives us no serialisation here
+        // -- CI2 sessions are cookie-based and lock nothing). The second
+        // request waits on the lock while the first inserts and opens the
+        // charge, then sees the row WITH its redirect_url and lands on the
+        // same processor invoice. If the wait exceeds the lock timeout (a
+        // slow processor call), the check still runs -- it just may see the
+        // row before its redirect_url exists, in which case the pending list
+        // is the honest destination: the top-up IS there, with a resume link.
+        $lock_name = 'astpp_cg_create_' . (int) $this->account['id'];
+        $got    = $this->db->query('SELECT GET_LOCK(?, 10) AS l', array($lock_name));
+        $locked = is_object($got) && (int) $got->row()->l === 1;
+
+        $dup = $this->db->query(
+            "SELECT redirect_url FROM crypto_payment"
+            . " WHERE accountid = ? AND status = 'OPEN'"
+            . ' AND requested_amount = CAST(? AS DECIMAL(20,5))'
+            . ' AND created_at >= NOW() - INTERVAL 15 SECOND'
+            . ' ORDER BY id DESC LIMIT 1',
+            array((int) $this->account['id'], (string) $this->input->post('amount')));
+
+        if (is_object($dup) && $dup->num_rows()) {
+            $resume = (string) $dup->row()->redirect_url;
+            if ($locked) {
+                $this->db->query('SELECT RELEASE_LOCK(?)', array($lock_name));
+            }
+            redirect($resume !== '' ? $resume : base_url() . 'crypto_gateway/pending/');
+            return;
+        }
+
         // At most three concurrent OPEN top-ups per account. Each one holds a
         // unique quoted amount (a collision key), so unbounded clicking would
         // pollute the amount space; three covers any honest use. The customer
@@ -143,6 +182,9 @@ class Cryptopay extends MX_Controller
         // and the rows they can act on cannot disagree.
         $this->load->model('crypto_gateway_model');
         if ($this->crypto_gateway_model->count_open_topups((int) $this->account['id']) >= 3) {
+            if ($locked) {
+                $this->db->query('SELECT RELEASE_LOCK(?)', array($lock_name));
+            }
             return $this->_fail('too_many_pending');
         }
 
@@ -159,6 +201,9 @@ class Cryptopay extends MX_Controller
 
         $quoter = $this->_quoter();
 
+        // The lock is held THROUGH the processor call on purpose: the second
+        // half of a double-click waits here and then finds the finished row,
+        // redirect_url included, in the duplicate check above.
         try {
             $placed = $this->_place_charge($quoter, $processor, $name, $settings);
         } catch (Crypto_quote_error $e) {
@@ -169,6 +214,10 @@ class Cryptopay extends MX_Controller
         } catch (Exception $e) {
             log_message('error', 'crypto_gateway: top-up failed: ' . $e->getMessage());
             return $this->_fail('unexpected');
+        } finally {
+            if ($locked) {
+                $this->db->query('SELECT RELEASE_LOCK(?)', array($lock_name));
+            }
         }
 
         if ($placed === null) {

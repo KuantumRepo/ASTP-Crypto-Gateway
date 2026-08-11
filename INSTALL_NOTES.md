@@ -112,6 +112,17 @@ the guarantee is off.
    quote; the rate holds for 10 minutes. Set the row to `0` only if you
    deliberately want to absorb fees instead. See DECISIONS.md entry 34.
 
+## Upgrading to 1.0.2 (code-only)
+
+Same admin-panel Update flow. 1.0.2 ships no SQL delta (the walker skips
+the missing file); it carries: the add-on settings page now owns every
+operational knob with a validated, tested save path (**do not edit crypto
+settings in ASTPP's settings-grid popup — its save is a silent no-op for
+every setting, ours and ASTPP's own**); a double-click on the top-up form
+resolves to ONE payment; and the admin grid explains EXPIRED (our quote
+timeout, processor never heard from) vs CLOSED_UNPAID (processor reported a
+terminal state that credits nothing). DECISIONS.md entry 36.
+
 ## Upgrading 1.0.0 → 1.0.1
 
 Use the admin panel's **Update** button (Addons → Community). The installer
